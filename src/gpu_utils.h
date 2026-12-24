@@ -3,7 +3,7 @@
 
 #include <stddef.h>
 
-#ifdef ADDA_GPU_USE_OPENCL
+#if defined(ADDA_GPU_USE_OPENCL) || defined(OPENCL)
 #include <CL/cl.h>
 typedef cl_int AddaGpuStatus;
 #define ADDA_GPU_SUCCESS CL_SUCCESS
@@ -29,7 +29,32 @@ AddaGpuStatus copy_gpu_to_cpu(void *dst, const void *src, size_t bytes);
 AddaGpuStatus copy_gpu_to_gpu(void *dst, const void *src, size_t bytes);
 AddaGpuStatus gpu_memset(void *ptr, int value, size_t bytes);
 
-#ifdef ADDA_GPU_USE_OPENCL
+typedef struct AddaGpuFftPlan AddaGpuFftPlan;
+
+typedef struct {
+    unsigned int rank;
+    size_t dims[3];
+    size_t batches;
+    size_t element_bytes;
+} AddaGpuFftConfig;
+
+AddaGpuStatus gpu_fft_plan_create(AddaGpuFftPlan **plan,
+                                  const AddaGpuFftConfig *config,
+                                  void *buffer);
+AddaGpuStatus gpu_fft_plan_execute(AddaGpuFftPlan *plan,
+                                   void *buffer,
+                                   int inverse);
+AddaGpuStatus gpu_fft_plan_destroy(AddaGpuFftPlan *plan);
+
+AddaGpuStatus gpu_fft_backend_plan_create(AddaGpuFftPlan **plan,
+                                          const AddaGpuFftConfig *config,
+                                          void *buffer);
+AddaGpuStatus gpu_fft_backend_plan_execute(AddaGpuFftPlan *plan,
+                                           void *buffer,
+                                           int inverse);
+AddaGpuStatus gpu_fft_backend_plan_destroy(AddaGpuFftPlan *plan);
+
+#if defined(ADDA_GPU_USE_OPENCL) || defined(OPENCL)
 AddaGpuStatus adda_gpu_opencl_attach(cl_context context,
                                      cl_command_queue queue);
 void adda_gpu_opencl_detach(void);

@@ -47,7 +47,7 @@
 extern double nloc_Rp;
 
 #ifdef ADDA_OCL_VKFFT
-#	include "ocl_vkfft.h"
+#	include "gpu_utils.h"
 #elif defined(CLFFT)
 	IGNORE_WARNING(-Wstrict-prototypes) // no way to change the library header (tested with v.2.12.2)
 #	include <clFFT.h> //external library
@@ -142,7 +142,7 @@ static bool weird_nprocs;      // whether weird number of processors is used
 #ifdef OPENCL
 // OpenCL FFT plans
 #	ifdef ADDA_OCL_VKFFT
-static AddaVkFFTPlan *clplanX,*clplanY,*clplanZ;
+static AddaGpuFftPlan *clplanX,*clplanY,*clplanZ;
 #	elif defined(CLFFT)
 static clfftPlanHandle clplanX,clplanY,clplanZ;
 static size_t clfftBufSize=0;
@@ -394,7 +394,7 @@ void fftX(const int isign)
 {
 #ifdef OPENCL
 #	ifdef ADDA_OCL_VKFFT
-	adda_vkfft_execute(clplanX,&bufXmatrix,isign==FFT_BACKWARD);
+	CL_CH_ERR(gpu_fft_plan_execute(clplanX,(void *)bufXmatrix,isign==FFT_BACKWARD));
 #	elif defined(CLFFT)
 	CLFFT_CH_ERR(clfftEnqueueTransform(clplanX,(clfftDirection)isign,1,&command_queue,0,NULL,NULL,&bufXmatrix,NULL,
 		NULL));
@@ -427,8 +427,9 @@ void fftY(const int isign)
 {
 #ifdef OPENCL
 #	ifdef ADDA_OCL_VKFFT
-	adda_vkfft_execute(clplanY,&bufslices_tr,isign==FFT_BACKWARD);
-	if (surface && isign==FFT_FORWARD) adda_vkfft_execute(clplanY,&bufslicesR_tr,false);
+	CL_CH_ERR(gpu_fft_plan_execute(clplanY,(void *)bufslices_tr,isign==FFT_BACKWARD));
+	if (surface && isign==FFT_FORWARD)
+		CL_CH_ERR(gpu_fft_plan_execute(clplanY,(void *)bufslicesR_tr,0));
 #	elif defined(CLFFT)
 	CLFFT_CH_ERR(clfftEnqueueTransform(clplanY,(clfftDirection)isign,1,&command_queue,0,NULL,NULL,&bufslices_tr,NULL,
 		NULL));
@@ -466,8 +467,9 @@ void fftZ(const int isign)
 {
 #ifdef OPENCL
 #	ifdef ADDA_OCL_VKFFT
-	adda_vkfft_execute(clplanZ,&bufslices,isign==FFT_BACKWARD);
-	if (surface && isign==FFT_FORWARD) adda_vkfft_execute(clplanZ,&bufslicesR,true);
+	CL_CH_ERR(gpu_fft_plan_execute(clplanZ,(void *)bufslices,isign==FFT_BACKWARD));
+	if (surface && isign==FFT_FORWARD)
+		CL_CH_ERR(gpu_fft_plan_execute(clplanZ,(void *)bufslicesR,1));
 #	elif defined(CLFFT)
 	CLFFT_CH_ERR(clfftEnqueueTransform(clplanZ,(clfftDirection)isign,1,&command_queue,0,NULL,NULL,&bufslices,NULL,
 		NULL));
@@ -707,9 +709,14 @@ static void fftInitAfterD(void)
 #ifdef OPENCL
 #	ifdef ADDA_OCL_VKFFT
 	if (IFROOT) PRINTFB("Initializing VkFFT (OpenCL)\n");
-	clplanX=adda_vkfft_create(gridX,3*local_Nz*smallY,&bufXmatrix);
-	clplanY=adda_vkfft_create(gridY,3*gridZ*local_gridX,&bufslices_tr);
-	clplanZ=adda_vkfft_create(gridZ,3*gridY*local_gridX,&bufslices);
+	{
+		AddaGpuFftConfig cfgX={1,{gridX,0,0},3*local_Nz*smallY,2*sizeof(double)};
+		AddaGpuFftConfig cfgY={1,{gridY,0,0},3*gridZ*local_gridX,2*sizeof(double)};
+		AddaGpuFftConfig cfgZ={1,{gridZ,0,0},3*gridY*local_gridX,2*sizeof(double)};
+		CL_CH_ERR(gpu_fft_plan_create(&clplanX,&cfgX,(void *)bufXmatrix));
+		CL_CH_ERR(gpu_fft_plan_create(&clplanY,&cfgY,(void *)bufslices_tr));
+		CL_CH_ERR(gpu_fft_plan_create(&clplanZ,&cfgZ,(void *)bufslices));
+	}
 #	else
 #	ifdef CLFFT_APPLE
 	cl_int err; // error code
@@ -1714,9 +1721,9 @@ void Free_FFT_Dmat(void)
 #ifdef OPENCL
 	CL_CH_ERR(clFinish(command_queue)); // finish queue before freeing resources
 #	ifdef ADDA_OCL_VKFFT
-	adda_vkfft_destroy(clplanX);
-	adda_vkfft_destroy(clplanY);
-	adda_vkfft_destroy(clplanZ);
+	CL_CH_ERR(gpu_fft_plan_destroy(clplanX));
+	CL_CH_ERR(gpu_fft_plan_destroy(clplanY));
+	CL_CH_ERR(gpu_fft_plan_destroy(clplanZ));
 	clplanX=clplanY=clplanZ=NULL;
 #	endif
 #	ifdef OCL_BLAS

@@ -81,7 +81,7 @@ requis par le backend OpenCL et la licence. Le header `vkFFT.h` est identique
 
 Le chemin CMake OpenCL utilise cette copie locale via
 `ADDA_VKFFT_INCLUDE_DIR`, définit `ADDA_OCL_VKFFT` et compile
-`src/ocl_vkfft.c`. Les exemples, benchmarks et backends Vulkan/CUDA de la
+les fonctions VkFFT de `src/gpu_utils.c`. Les exemples, benchmarks et backends Vulkan/CUDA de la
 distribution complète ne sont pas nécessaires à `adda-cuda` et ne sont pas
 copiés.
 
@@ -90,4 +90,31 @@ copiés.
 - Configuration CMake OpenCL avec `ADDA_OPENCL=ON` : **PASS**.
 - Compilation de `adda_ocl` avec VkFFT : **PASS**.
 - La sortie est produite dans `build_ocl_vkfft/bin/adda_ocl.exe`.
+
+## Prototypes FFT communs dans `gpu_utils.c` — 24 décembre 2026
+
+Les fonctions publiques de gestion des plans FFT sont désormais centralisées
+dans `src/gpu_utils.c`, suivant le modèle de `CUDA_OCL` :
+
+```c
+gpu_fft_plan_create(AddaGpuFftPlan **plan,
+                    const AddaGpuFftConfig *config, void *buffer);
+gpu_fft_plan_execute(AddaGpuFftPlan *plan, void *buffer, int inverse);
+gpu_fft_plan_destroy(AddaGpuFftPlan *plan);
+```
+
+`AddaGpuFftConfig` décrit de façon identique le rang (1D/2D/3D), les
+dimensions, le nombre de lots et la taille d'un élément complexe. La branche
+CUDA de `gpu_utils.c` utilise cuFFT et la branche OpenCL utilise VkFFT ; les
+handles CUDA et `cl_mem` restent opaques dans le prototype commun. Les anciens
+prototypes `adda_vkfft_*` et leur fichier dédié ont été supprimés, car ils
+exposaient un backend particulier.
+
+### Vérification
+
+- Compilation CMake OpenCL avec VkFFT centralisé dans `gpu_utils.c` : **PASS**.
+- Compilation CUDA split FP64/FP32 : **PASS**.
+- Exécution OpenCL avec initialisation VkFFT sur NVIDIA TITAN V : **PASS**.
+- Validation CUDA NLOC/NLOC_AV : FP64 **2/2 PASS**, erreur maximale
+  `2.96e-17` ; FP32 **2/2 PASS**, erreur maximale `0.0`.
 
