@@ -71,3 +71,23 @@ faire avant de considérer le portage CUDA/OpenCL terminé.
 - Validation équivalente en FP32 : **2/2 PASS**, erreur normalisée maximale
   `0.0`.
 
+## Installation VkFFT depuis `CUDA_OCL` — 24 décembre 2026
+
+La copie runtime de VkFFT utilisée par `CUDA_OCL` est présente dans
+`third_party/VkFFT`. Elle contient l'en-tête principal, les en-têtes internes
+requis par le backend OpenCL et la licence. Le header `vkFFT.h` est identique
+à celui de `CUDA_OCL` (SHA-256 identique) et expose la version VkFFT `1.3.4`
+(`10304`).
+
+Le chemin CMake OpenCL utilise cette copie locale via
+`ADDA_VKFFT_INCLUDE_DIR`, définit `ADDA_OCL_VKFFT` et compile
+`src/ocl_vkfft.c`. Les exemples, benchmarks et backends Vulkan/CUDA de la
+distribution complète ne sont pas nécessaires à `adda-cuda` et ne sont pas
+copiés.
+
+### Vérification
+
+- Configuration CMake OpenCL avec `ADDA_OPENCL=ON` : **PASS**.
+- Compilation de `adda_ocl` avec VkFFT : **PASS**.
+- La sortie est produite dans `build_ocl_vkfft/bin/adda_ocl.exe`.
+
