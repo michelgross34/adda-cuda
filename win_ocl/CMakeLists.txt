@@ -13,6 +13,11 @@ set(_ADDA_ROOT "${CMAKE_CURRENT_LIST_DIR}/..")
 # OpenCL uses the C host implementation and runtime-compiled OpenCL kernels.
 # No CUDA compiler or CUDA DLL is required for this configuration.
 set(ADDA_OPENCL ON CACHE BOOL "Build the OpenCL executable" FORCE)
+set(ADDA_OPENCL_SINGLE ON CACHE BOOL "Build single-precision OpenCL target" FORCE)
+set(ADDA_OPENCL_SLICE ON CACHE BOOL "Build double-precision OpenCL slice target" FORCE)
+set(ADDA_OPENCL_LOW_MEM ON CACHE BOOL "Build double-precision OpenCL low-memory target" FORCE)
+set(ADDA_OPENCL_SINGLE_SLICE ON CACHE BOOL "Build single-precision OpenCL slice target" FORCE)
+set(ADDA_OPENCL_LOW_MEM_SINGLE ON CACHE BOOL "Build single-precision OpenCL low-memory target" FORCE)
 set(ADDA_CUDA OFF CACHE BOOL "Disable CUDA double-precision targets" FORCE)
 set(ADDA_CUDA_SLICE OFF CACHE BOOL "Disable CUDA slice target" FORCE)
 set(ADDA_CUDA_LOW_MEM OFF CACHE BOOL "Disable CUDA low-memory target" FORCE)

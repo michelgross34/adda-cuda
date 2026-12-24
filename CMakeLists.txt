@@ -17,6 +17,11 @@ option(ADDA_ONLY_LOCKFILE "Use lock files only" OFF)
 option(ADDA_OVERRIDE_STDC_TEST "Override the C99 conformance check" OFF)
 option(ADDA_NO_GITHASH "Do not include the current Git revision" OFF)
 option(ADDA_OPENCL "Build adda_ocl with VkFFT" OFF)
+option(ADDA_OPENCL_SINGLE "Build single-precision OpenCL target" OFF)
+option(ADDA_OPENCL_SLICE "Build double-precision OpenCL slice target" OFF)
+option(ADDA_OPENCL_LOW_MEM "Build double-precision OpenCL low-memory target" OFF)
+option(ADDA_OPENCL_SINGLE_SLICE "Build single-precision OpenCL slice target" OFF)
+option(ADDA_OPENCL_LOW_MEM_SINGLE "Build single-precision OpenCL low-memory target" OFF)
 option(ADDA_CUDA "Build double-precision CUDA targets" ON)
 option(ADDA_CUDA_SLICE "Build double-precision adda_cuda_slice" ON)
 option(ADDA_CUDA_LOW_MEM "Build the preserved double-precision low-memory reference as adda_low_mem_double" ON)
@@ -300,41 +305,80 @@ if(ADDA_OPENCL)
         HINTS "${ADDA_CLBLAST_ROOT}/lib/cmake/CLBlast")
     set(ADDA_OPENCL_SOURCES ${ADDA_C_SOURCES})
     list(REMOVE_ITEM ADDA_OPENCL_SOURCES src/matvec.c)
-    add_executable(adda_ocl ${ADDA_OPENCL_SOURCES} src/gpu_utils.c
-        src/oclcore.c src/oclmatvec.c)
-    configure_adda_target(adda_ocl double)
-    target_compile_definitions(adda_ocl PRIVATE OPENCL ADDA_OCL_VKFFT)
-    target_include_directories(adda_ocl SYSTEM PRIVATE "${ADDA_VKFFT_INCLUDE_DIR}")
-    target_link_libraries(adda_ocl PRIVATE OpenCL::OpenCL clblast)
-    if(WIN32)
-        get_target_property(ADDA_CLBLAST_TYPE clblast TYPE)
-        if(ADDA_CLBLAST_TYPE STREQUAL "SHARED_LIBRARY")
-            add_custom_command(TARGET adda_ocl POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    "$<TARGET_FILE:clblast>" "$<TARGET_FILE_DIR:adda_ocl>"
-                VERBATIM)
-        endif()
-    endif()
-    get_target_property(ADDA_OPENCL_LOADER_TYPE OpenCL TYPE)
-    if(WIN32 AND ADDA_OPENCL_LOADER_TYPE STREQUAL "SHARED_LIBRARY")
-        add_custom_command(TARGET adda_ocl POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE:OpenCL>" "$<TARGET_FILE_DIR:adda_ocl>"
-            VERBATIM)
-    endif()
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/src/oclkernels.cl"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu_device_core.h")
-    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/oclkernels.cl" ADDA_CL_SOURCE)
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/oclkernels.cl" ADDA_CL_SOURCE_BASE)
     file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu_device_core.h" ADDA_CL_DEVICE_CORE)
-    string(APPEND ADDA_CL_SOURCE "\n#define ADDA_GPU_OPENCL 1\n${ADDA_CL_DEVICE_CORE}")
-    string(REPLACE "\\" "\\\\" ADDA_CL_SOURCE "${ADDA_CL_SOURCE}")
-    string(REPLACE "\"" "\\\"" ADDA_CL_SOURCE "${ADDA_CL_SOURCE}")
-    string(REPLACE "\n" "\\n\"\n\"" ADDA_CL_SOURCE "${ADDA_CL_SOURCE}")
-    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ocl")
-    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ocl/oclkernels.clstr"
-        CONTENT "\"${ADDA_CL_SOURCE}\"\n")
-    target_include_directories(adda_ocl PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+
+    function(add_opencl_target target precision variant)
+        set(_ADDA_CL_SOURCE "${ADDA_CL_SOURCE_BASE}")
+        if(precision STREQUAL "single")
+            string(REPLACE "double2" "float2" _ADDA_CL_SOURCE "${_ADDA_CL_SOURCE}")
+        endif()
+        string(APPEND _ADDA_CL_SOURCE
+            "\n#define ADDA_GPU_OPENCL 1\n${ADDA_CL_DEVICE_CORE}")
+        string(REPLACE "\\" "\\\\" _ADDA_CL_SOURCE "${_ADDA_CL_SOURCE}")
+        string(REPLACE "\"" "\\\"" _ADDA_CL_SOURCE "${_ADDA_CL_SOURCE}")
+        string(REPLACE "\n" "\\n\"\n\"" _ADDA_CL_SOURCE "${_ADDA_CL_SOURCE}")
+        set(_ADDA_OCL_INCLUDE_DIR "${CMAKE_CURRENT_BINARY_DIR}/ocl/${target}")
+        file(MAKE_DIRECTORY "${_ADDA_OCL_INCLUDE_DIR}/ocl")
+        file(CONFIGURE
+            OUTPUT "${_ADDA_OCL_INCLUDE_DIR}/ocl/oclkernels.clstr"
+            CONTENT "\"${_ADDA_CL_SOURCE}\"\n")
+
+        add_executable(${target} ${ADDA_OPENCL_SOURCES} src/gpu_utils.c
+            src/oclcore.c src/oclmatvec.c)
+        configure_adda_target(${target} ${precision})
+        target_compile_definitions(${target} PRIVATE OPENCL ADDA_OCL_VKFFT)
+        if(precision STREQUAL "single")
+            target_compile_definitions(${target} PRIVATE ADDA_GPU_SINGLE_BACKEND)
+        endif()
+        if(variant STREQUAL "slice" OR variant STREQUAL "low_mem")
+            target_compile_definitions(${target} PRIVATE ADDA_OCL_SLICE)
+        endif()
+        if(variant STREQUAL "low_mem")
+            target_compile_definitions(${target} PRIVATE ADDA_OCL_LOW_MEM)
+        endif()
+        target_include_directories(${target} SYSTEM PRIVATE "${ADDA_VKFFT_INCLUDE_DIR}")
+        target_include_directories(${target} PRIVATE "${_ADDA_OCL_INCLUDE_DIR}")
+        target_link_libraries(${target} PRIVATE OpenCL::OpenCL clblast)
+        if(WIN32)
+            get_target_property(_ADDA_CLBLAST_TYPE clblast TYPE)
+            if(_ADDA_CLBLAST_TYPE STREQUAL "SHARED_LIBRARY")
+                add_custom_command(TARGET ${target} POST_BUILD
+                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                        "$<TARGET_FILE:clblast>" "$<TARGET_FILE_DIR:${target}>"
+                    VERBATIM)
+            endif()
+        endif()
+        get_target_property(_ADDA_OPENCL_LOADER_TYPE OpenCL TYPE)
+        if(WIN32 AND _ADDA_OPENCL_LOADER_TYPE STREQUAL "SHARED_LIBRARY")
+            add_custom_command(TARGET ${target} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "$<TARGET_FILE:OpenCL>" "$<TARGET_FILE_DIR:${target}>"
+                VERBATIM)
+        endif()
+    endfunction()
+
+    if(ADDA_OPENCL)
+        add_opencl_target(adda_ocl double normal)
+    endif()
+    if(ADDA_OPENCL_SLICE)
+        add_opencl_target(adda_ocl_slice double slice)
+    endif()
+    if(ADDA_OPENCL_LOW_MEM)
+        add_opencl_target(adda_low_mem_double double low_mem)
+    endif()
+    if(ADDA_OPENCL_SINGLE)
+        add_opencl_target(adda_ocl_single single normal)
+    endif()
+    if(ADDA_OPENCL_SINGLE_SLICE)
+        add_opencl_target(adda_single_slice single slice)
+    endif()
+    if(ADDA_OPENCL_LOW_MEM_SINGLE)
+        add_opencl_target(adda_low_mem single low_mem)
+    endif()
 endif()
 
 if(ADDA_SINGLE)

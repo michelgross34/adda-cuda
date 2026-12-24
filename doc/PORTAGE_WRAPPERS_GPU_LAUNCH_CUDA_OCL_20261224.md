@@ -158,3 +158,25 @@ kernels GPU depuis `src/oclkernels.cl` à l'exécution. `src/kernel.cu` reste
 le fichier des kernels CUDA et n'est pas compilé par GCC en mode OpenCL ;
 la compilation OpenCL équivalente passe par `oclkernels.cl`.
 
+## Variantes OpenCL Windows — 24 décembre 2026
+
+Le CMake OpenCL produit désormais les six variantes parallèles aux cibles
+CUDA : `adda_ocl`, `adda_ocl_slice`, `adda_low_mem_double`,
+`adda_ocl_single`, `adda_single_slice` et `adda_low_mem`.
+Les variantes simples utilisent `float2` dans les kernels OpenCL et
+`ADDA_SINGLE` côté hôte. Les variantes `slice` et `low_mem` sélectionnent
+respectivement le découpage borné et le découpage à une couche dans `fft.c`.
+
+### Contrôles
+
+- Compilation GCC/MinGW des six cibles : **PASS**.
+- Exécution GPU sur NVIDIA TITAN V des six cibles avec un cas sphère minimal :
+  **6/6 PASS**.
+- Une première exécution simple précision a révélé que `fft.c` imposait
+  `2*sizeof(double)` à VkFFT ; les plans utilisent maintenant
+  `sizeof(doublecomplex)`, ce qui permet correctement le chemin `float2`.
+- La campagne comparative automatisée OpenCL/CUDA n'accepte que le binaire
+  OpenCL officiel `adda-team/adda` ; elle refuse donc ce nouveau binaire local
+  avant comparaison numérique. Une comparaison dédiée contre les sorties
+  Fortran officielles reste à exécuter.
+

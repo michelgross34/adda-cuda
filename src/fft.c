@@ -710,9 +710,9 @@ static void fftInitAfterD(void)
 #	ifdef ADDA_OCL_VKFFT
 	if (IFROOT) PRINTFB("Initializing VkFFT (OpenCL)\n");
 	{
-		AddaGpuFftConfig cfgX={1,{gridX,0,0},3*local_Nz*smallY,2*sizeof(double)};
-		AddaGpuFftConfig cfgY={1,{gridY,0,0},3*gridZ*local_gridX,2*sizeof(double)};
-		AddaGpuFftConfig cfgZ={1,{gridZ,0,0},3*gridY*local_gridX,2*sizeof(double)};
+		AddaGpuFftConfig cfgX={1,{gridX,0,0},3*local_Nz*smallY,sizeof(doublecomplex)};
+		AddaGpuFftConfig cfgY={1,{gridY,0,0},3*gridZ*local_gridX,sizeof(doublecomplex)};
+		AddaGpuFftConfig cfgZ={1,{gridZ,0,0},3*gridY*local_gridX,sizeof(doublecomplex)};
 		CL_CH_ERR(gpu_fft_plan_create(&clplanX,&cfgX,(void *)bufXmatrix));
 		CL_CH_ERR(gpu_fft_plan_create(&clplanY,&cfgY,(void *)bufslices_tr));
 		CL_CH_ERR(gpu_fft_plan_create(&clplanZ,&cfgZ,(void *)bufslices));
@@ -1171,6 +1171,22 @@ void InitDmatrix(void)
 	size_t maxLgrX = MIN(32,gridX); // sets empirical limit for size of block
 	const size_t maxSlices = DIV_CEILING(gridX,maxLgrX);
 	maxLgrX = DIV_CEILING(gridX,maxSlices);
+	#if defined(ADDA_OCL_LOW_MEM)
+	if (1) { // low-memory OpenCL variant: one layer at a time
+		local_gridX=1;
+		clxslices=gridX;
+		D("Using 1-layer x-slices (OpenCL low-memory variant)");
+	}
+	else
+	#elif defined(ADDA_OCL_SLICE)
+	if (1) { // sliced OpenCL variant: keep the bounded slice strategy
+		local_gridX=maxLgrX;
+		clxslices=DIV_CEILING(gridX,local_gridX);
+		local_gridX=DIV_CEILING(gridX,clxslices);
+		D("Using bounded x-slices (OpenCL slice variant)");
+	}
+	else
+	#endif
 	if (save_memory) { // fall back to one-layer-at-a-time implementation
 		local_gridX=1;
 		clxslices=gridX;
