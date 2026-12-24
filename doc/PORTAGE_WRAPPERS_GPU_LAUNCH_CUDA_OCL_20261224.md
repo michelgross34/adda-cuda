@@ -144,4 +144,6 @@ bibliothèque d'importation, sa DLL et sa licence. CMake le trouve via
 - Présence de `build_ocl_vkfft/bin/clblast.dll` : **PASS**.
 - Exécution OpenCL VkFFT avec le runtime CLBlast disponible : **PASS**.
 - Compilation CUDA FP64/FP32 et validation NLOC/NLOC_AV : **PASS**.
+- Après routage des produits scalaires FP64 CUDA vers `gpu_dot_complex` :
+  erreur normalisée maximale `3.95e-17` en FP64 et `0.0` en FP32.
 

@@ -788,12 +788,11 @@ int backendDotu(const cuDoubleComplex *a,const cuDoubleComplex *b,size_t n,
 #ifdef ADDA_CUDA_SINGLE_BACKEND
     return mixedDotF32(a,b,n,false,out_re,out_im,what);
 #else
-    if (n>static_cast<size_t>(INT_MAX)) {
-        setError("cuBLAS FP64 dotu requires vector length <= INT_MAX");
-        return -1;
-    }
-    cuDoubleComplex out{};
-    if (failCublas(cublasZdotu(g.cublas,static_cast<int>(n),a,1,b,1,&out),what)) return -1;
+    Complex out{};
+    if (failCuda(gpu_dot_complex(
+                     ComplexGPUPtr{const_cast<cuDoubleComplex *>(a)},
+                     ComplexGPUPtr{const_cast<cuDoubleComplex *>(b)},
+                     n, 0, &out), what)) return -1;
     *out_re=out.x;
     *out_im=out.y;
     return 0;
@@ -806,12 +805,11 @@ int backendDotc(const cuDoubleComplex *a,const cuDoubleComplex *b,size_t n,
 #ifdef ADDA_CUDA_SINGLE_BACKEND
     return mixedDotF32(a,b,n,true,out_re,out_im,what);
 #else
-    if (n>static_cast<size_t>(INT_MAX)) {
-        setError("cuBLAS FP64 dotc requires vector length <= INT_MAX");
-        return -1;
-    }
-    cuDoubleComplex out{};
-    if (failCublas(cublasZdotc(g.cublas,static_cast<int>(n),a,1,b,1,&out),what)) return -1;
+    Complex out{};
+    if (failCuda(gpu_dot_complex(
+                     ComplexGPUPtr{const_cast<cuDoubleComplex *>(a)},
+                     ComplexGPUPtr{const_cast<cuDoubleComplex *>(b)},
+                     n, 1, &out), what)) return -1;
     *out_re=out.x;
     *out_im=out.y;
     return 0;
