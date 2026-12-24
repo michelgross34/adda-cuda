@@ -118,3 +118,30 @@ exposaient un backend particulier.
 - Validation CUDA NLOC/NLOC_AV : FP64 **2/2 PASS**, erreur maximale
   `2.96e-17` ; FP32 **2/2 PASS**, erreur maximale `0.0`.
 
+## Produits scalaires communs avec CLBlast — 24 décembre 2026
+
+La couche `src/gpu_utils.c` expose désormais le même prototype de produit
+scalaire complexe que `CUDA_OCL` :
+
+```c
+gpu_dot_complex(ComplexGPUPtr a, ComplexGPUPtr b, size_t n,
+                int conjugate_b, Complex *result);
+```
+
+`conjugate_b == 0` calcule `sum(a[i] * b[i])` et `conjugate_b == 1`
+calcule `sum(a[i] * conj(b[i]))`. CUDA utilise cuBLAS (`cublasC/Zdotu` et
+`cublasC/Zdotc`) ; OpenCL utilise CLBlast (`CLBlastC/Zdotu` et
+`CLBlastC/Zdotc`) avec un buffer de résultat GPU réutilisable.
+
+CLBlast est installé dans `third_party/CLBlast` avec ses headers, sa
+bibliothèque d'importation, sa DLL et sa licence. CMake le trouve via
+`ADDA_CLBLAST_ROOT` et copie automatiquement `clblast.dll` à côté de
+`adda_ocl.exe`.
+
+### Vérification
+
+- Configuration et compilation OpenCL avec CLBlast : **PASS**.
+- Présence de `build_ocl_vkfft/bin/clblast.dll` : **PASS**.
+- Exécution OpenCL VkFFT avec le runtime CLBlast disponible : **PASS**.
+- Compilation CUDA FP64/FP32 et validation NLOC/NLOC_AV : **PASS**.
+

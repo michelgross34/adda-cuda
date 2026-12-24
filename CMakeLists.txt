@@ -293,6 +293,11 @@ if(ADDA_OPENCL)
     if(NOT ADDA_VKFFT_INCLUDE_DIR)
         message(FATAL_ERROR "Set ADDA_VKFFT_INCLUDE_DIR to the VkFFT directory containing vkFFT.h.")
     endif()
+    set(ADDA_CLBLAST_ROOT
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/CLBlast"
+        CACHE PATH "CLBlast installation prefix")
+    find_package(CLBlast CONFIG REQUIRED
+        HINTS "${ADDA_CLBLAST_ROOT}/lib/cmake/CLBlast")
     set(ADDA_OPENCL_SOURCES ${ADDA_C_SOURCES})
     list(REMOVE_ITEM ADDA_OPENCL_SOURCES src/matvec.c)
     add_executable(adda_ocl ${ADDA_OPENCL_SOURCES} src/gpu_utils.c
@@ -300,7 +305,16 @@ if(ADDA_OPENCL)
     configure_adda_target(adda_ocl double)
     target_compile_definitions(adda_ocl PRIVATE OPENCL ADDA_OCL_VKFFT)
     target_include_directories(adda_ocl SYSTEM PRIVATE "${ADDA_VKFFT_INCLUDE_DIR}")
-    target_link_libraries(adda_ocl PRIVATE OpenCL::OpenCL)
+    target_link_libraries(adda_ocl PRIVATE OpenCL::OpenCL clblast)
+    if(WIN32)
+        get_target_property(ADDA_CLBLAST_TYPE clblast TYPE)
+        if(ADDA_CLBLAST_TYPE STREQUAL "SHARED_LIBRARY")
+            add_custom_command(TARGET adda_ocl POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "$<TARGET_FILE:clblast>" "$<TARGET_FILE_DIR:adda_ocl>"
+                VERBATIM)
+        endif()
+    endif()
     get_target_property(ADDA_OPENCL_LOADER_TYPE OpenCL TYPE)
     if(WIN32 AND ADDA_OPENCL_LOADER_TYPE STREQUAL "SHARED_LIBRARY")
         add_custom_command(TARGET adda_ocl POST_BUILD

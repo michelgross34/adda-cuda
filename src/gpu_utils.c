@@ -6,12 +6,14 @@
 #if defined(ADDA_GPU_USE_OPENCL) || defined(OPENCL)
 
 #include "oclcore.h"
+#include <clblast_c.h>
 #define VKFFT_BACKEND 3
 #include <vkFFT.h>
 #define ADDA_GPU_INVALID_VALUE CL_INVALID_VALUE
 
 static cl_context gpu_context;
 static cl_command_queue gpu_queue;
+static ComplexGPUPtr dot_output;
 
 struct AddaGpuFftPlan {
     VkFFTApplication application;
@@ -48,8 +50,13 @@ AddaGpuStatus gpu_synchronize(void)
 
 AddaGpuStatus gpu_shutdown(void)
 {
+    AddaGpuStatus status = CL_SUCCESS;
+    if (dot_output.ptr) {
+        status = free_gpu(dot_output.ptr);
+        if (status == CL_SUCCESS) dot_output.ptr = NULL;
+    }
     adda_gpu_opencl_detach();
-    return CL_SUCCESS;
+    return status;
 }
 
 const char *gpu_error_string(AddaGpuStatus status)
@@ -247,15 +254,51 @@ AddaGpuStatus gpu_fft_backend_plan_destroy(AddaGpuFftPlan *plan)
     return CL_SUCCESS;
 }
 
+AddaGpuStatus gpu_dot_complex(ComplexGPUPtr a, ComplexGPUPtr b, size_t n,
+                              int conjugate_b, Complex *result)
+{
+    const ComplexGPUPtr x = conjugate_b ? b : a;
+    const ComplexGPUPtr y = conjugate_b ? a : b;
+    CLBlastStatusCode status;
+    cl_command_queue active_queue = gpu_queue ? gpu_queue : command_queue;
+    if (!result || (conjugate_b != 0 && conjugate_b != 1) || n > INT_MAX)
+        return CL_INVALID_VALUE;
+    if (!n) {
+        result->x = 0.0;
+        result->y = 0.0;
+        return CL_SUCCESS;
+    }
+    if (!a.ptr || !b.ptr) return CL_INVALID_VALUE;
+    if (!active_queue) return CL_INVALID_COMMAND_QUEUE;
+    if (!dot_output.ptr) {
+        AddaGpuStatus allocation = allocate_gpu(&dot_output.ptr, sizeof(Complex));
+        if (allocation != CL_SUCCESS) return allocation;
+    }
+#if defined(ADDA_GPU_SINGLE_BACKEND)
+    status = (conjugate_b ? CLBlastCdotc : CLBlastCdotu)(
+        n, (cl_mem)dot_output.ptr, 0, (cl_mem)x.ptr, 0, 1,
+        (cl_mem)y.ptr, 0, 1, &active_queue, NULL);
+#else
+    status = (conjugate_b ? CLBlastZdotc : CLBlastZdotu)(
+        n, (cl_mem)dot_output.ptr, 0, (cl_mem)x.ptr, 0, 1,
+        (cl_mem)y.ptr, 0, 1, &active_queue, NULL);
+#endif
+    if (status != CLBlastSuccess) return CL_INVALID_OPERATION;
+    return copy_gpu_to_cpu(result, dot_output.ptr, sizeof(Complex));
+}
+
 #else
 
 #include <cufft.h>
+#include <cublas_v2.h>
 #define ADDA_GPU_INVALID_VALUE cudaErrorInvalidValue
 
 struct AddaGpuFftPlan {
     cufftHandle handle;
     int precision_single;
 };
+
+static cublasHandle_t blas_handle;
 
 AddaGpuStatus gpu_initialize(void)
 {
@@ -269,7 +312,13 @@ AddaGpuStatus gpu_synchronize(void)
 
 AddaGpuStatus gpu_shutdown(void)
 {
-    return cudaDeviceSynchronize();
+    AddaGpuStatus status = cudaDeviceSynchronize();
+    if (blas_handle) {
+        if (cublasDestroy(blas_handle) != CUBLAS_STATUS_SUCCESS &&
+            status == cudaSuccess) status = cudaErrorUnknown;
+        blas_handle = NULL;
+    }
+    return status;
 }
 
 const char *gpu_error_string(AddaGpuStatus status)
@@ -417,6 +466,36 @@ AddaGpuStatus gpu_fft_backend_plan_destroy(AddaGpuFftPlan *plan)
     status = cufftDestroy(plan->handle);
     free(plan);
     return cufft_status(status);
+}
+
+AddaGpuStatus gpu_dot_complex(ComplexGPUPtr a, ComplexGPUPtr b, size_t n,
+                              int conjugate_b, Complex *result)
+{
+    const ComplexGPUPtr x = conjugate_b ? b : a;
+    const ComplexGPUPtr y = conjugate_b ? a : b;
+    cublasStatus_t status;
+    if (!result || (conjugate_b != 0 && conjugate_b != 1) || n > INT_MAX)
+        return cudaErrorInvalidValue;
+    if (!n) {
+        result->x = 0.0;
+        result->y = 0.0;
+        return cudaSuccess;
+    }
+    if (!a.ptr || !b.ptr) return cudaErrorInvalidValue;
+    if (!blas_handle) {
+        status = cublasCreate(&blas_handle);
+        if (status != CUBLAS_STATUS_SUCCESS) return cudaErrorUnknown;
+    }
+#if defined(ADDA_CUDA_SINGLE_BACKEND)
+    status = (conjugate_b ? cublasCdotc : cublasCdotu)(
+        blas_handle, (int)n, (const cuFloatComplex *)x.ptr, 1,
+        (const cuFloatComplex *)y.ptr, 1, (cuFloatComplex *)result);
+#else
+    status = (conjugate_b ? cublasZdotc : cublasZdotu)(
+        blas_handle, (int)n, (const cuDoubleComplex *)x.ptr, 1,
+        (const cuDoubleComplex *)y.ptr, 1, (cuDoubleComplex *)result);
+#endif
+    return status == CUBLAS_STATUS_SUCCESS ? cudaSuccess : cudaErrorUnknown;
 }
 
 #endif

@@ -46,6 +46,30 @@ AddaGpuStatus gpu_fft_plan_execute(AddaGpuFftPlan *plan,
                                    int inverse);
 AddaGpuStatus gpu_fft_plan_destroy(AddaGpuFftPlan *plan);
 
+typedef struct {
+    #if defined(ADDA_CUDA_SINGLE_BACKEND) || defined(ADDA_GPU_SINGLE_BACKEND)
+    float x;
+    float y;
+    #else
+    double x;
+    double y;
+    #endif
+} Complex;
+
+typedef struct {
+    void *ptr;
+} ComplexGPUPtr;
+
+typedef struct {
+    Complex *ptr;
+} ComplexCPUPtr;
+
+AddaGpuStatus gpu_dot_complex(ComplexGPUPtr a,
+                              ComplexGPUPtr b,
+                              size_t n,
+                              int conjugate_b,
+                              Complex *result);
+
 AddaGpuStatus gpu_fft_backend_plan_create(AddaGpuFftPlan **plan,
                                           const AddaGpuFftConfig *config,
                                           void *buffer);
