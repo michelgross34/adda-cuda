@@ -147,3 +147,14 @@ bibliothèque d'importation, sa DLL et sa licence. CMake le trouve via
 - Après routage des produits scalaires FP64 CUDA vers `gpu_dot_complex` :
   erreur normalisée maximale `3.95e-17` en FP64 et `0.0` en FP32.
 
+## Point d'entrée CMake OpenCL Windows — 24 décembre 2026
+
+Un point d'entrée dédié a été ajouté dans `win_ocl/CMakeLists.txt`. Il active
+`ADDA_OPENCL`, désactive les cibles CUDA et configure le projet racine pour
+produire `adda_ocl.exe` dans `win_ocl/<build>/bin`.
+
+Le chemin OpenCL compile les sources hôtes C avec GCC/MinGW et charge les
+kernels GPU depuis `src/oclkernels.cl` à l'exécution. `src/kernel.cu` reste
+le fichier des kernels CUDA et n'est pas compilé par GCC en mode OpenCL ;
+la compilation OpenCL équivalente passe par `oclkernels.cl`.
+
