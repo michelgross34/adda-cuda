@@ -32,3 +32,17 @@ référence C99 intégrée. Une campagne complète contre les sorties Fortran
 officielles reste nécessaire avant de considérer le portage CUDA/OpenCL comme
 terminé.
 
+## Vérification d'exécution — 24 décembre 2026, 19:59
+
+Les exécutables reconstruits ont été lancés avec
+`tests/validate_nloc_pipeline_cuda.py --quick` :
+
+- `build_farfield_cuda_debug/bin/adda_cuda.exe` : **2/2 PASS**, erreur
+  normalisée maximale `2.96e-17`.
+- `build_farfield_cuda_debug/bin/adda_cuda_single.exe` : **2/2 PASS**, erreur
+  normalisée maximale `0.0`.
+
+Les journaux ont confirmé le routage CUDA activé pour les deux cas `nloc` et
+`nloc_av`. Les répertoires de résultats temporaires ont été supprimés après
+contrôle.
+
