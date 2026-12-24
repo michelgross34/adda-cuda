@@ -27,6 +27,9 @@
 #include "cmplx.h"
 #include "comm.h"
 #include "cudamatvec.h"
+#if defined(ADDA_CUDA) && !defined(PARALLEL)
+#include "cudamatvec_backend.h" // C ABI: optional CUDA Green initialization FFT
+#endif
 #include "debug.h"
 #include "function.h"
 #include "io.h"
@@ -40,7 +43,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef CLFFT
+/* The Gaussian width for -int nloc / -int nloc_av is parsed in param.c. */
+extern double nloc_Rp;
+
+#ifdef ADDA_OCL_VKFFT
+#	include "ocl_vkfft.h"
+#elif defined(CLFFT)
 	IGNORE_WARNING(-Wstrict-prototypes) // no way to change the library header (tested with v.2.12.2)
 #	include <clFFT.h> //external library
 	STOP_IGNORE
@@ -132,8 +140,10 @@ static int jstartR;            // starting index for y
 static bool weird_nprocs;      // whether weird number of processors is used
 
 #ifdef OPENCL
-// clFFT plans
-#	ifdef CLFFT
+// OpenCL FFT plans
+#	ifdef ADDA_OCL_VKFFT
+static AddaVkFFTPlan *clplanX,*clplanY,*clplanZ;
+#	elif defined(CLFFT)
 static clfftPlanHandle clplanX,clplanY,clplanZ;
 static size_t clfftBufSize=0;
 #	elif defined(CLFFT_APPLE)
@@ -383,7 +393,9 @@ void fftX(const int isign)
 // FFT three components of (buf)Xmatrix(x) for all y,z; called from matvec
 {
 #ifdef OPENCL
-#	ifdef CLFFT
+#	ifdef ADDA_OCL_VKFFT
+	adda_vkfft_execute(clplanX,&bufXmatrix,isign==FFT_BACKWARD);
+#	elif defined(CLFFT)
 	CLFFT_CH_ERR(clfftEnqueueTransform(clplanX,(clfftDirection)isign,1,&command_queue,0,NULL,NULL,&bufXmatrix,NULL,
 		NULL));
 #	elif defined(CLFFT_APPLE)
@@ -414,7 +426,10 @@ void fftY(const int isign)
 // FFT three components of slices_tr(y) for all z; called from matvec
 {
 #ifdef OPENCL
-#	ifdef CLFFT
+#	ifdef ADDA_OCL_VKFFT
+	adda_vkfft_execute(clplanY,&bufslices_tr,isign==FFT_BACKWARD);
+	if (surface && isign==FFT_FORWARD) adda_vkfft_execute(clplanY,&bufslicesR_tr,false);
+#	elif defined(CLFFT)
 	CLFFT_CH_ERR(clfftEnqueueTransform(clplanY,(clfftDirection)isign,1,&command_queue,0,NULL,NULL,&bufslices_tr,NULL,
 		NULL));
 	if (surface && isign==FFT_FORWARD)
@@ -450,7 +465,10 @@ void fftZ(const int isign)
 // FFT three components of slices(z) for all y; called from matvec
 {
 #ifdef OPENCL
-#	ifdef CLFFT
+#	ifdef ADDA_OCL_VKFFT
+	adda_vkfft_execute(clplanZ,&bufslices,isign==FFT_BACKWARD);
+	if (surface && isign==FFT_FORWARD) adda_vkfft_execute(clplanZ,&bufslicesR,true);
+#	elif defined(CLFFT)
 	CLFFT_CH_ERR(clfftEnqueueTransform(clplanZ,(clfftDirection)isign,1,&command_queue,0,NULL,NULL,&bufslices,NULL,
 		NULL));
 	if (surface && isign==FFT_FORWARD) // the same operation is applied to bufslicesR, but with inverse transform
@@ -687,6 +705,12 @@ static void fftInitAfterD(void)
  */
 {
 #ifdef OPENCL
+#	ifdef ADDA_OCL_VKFFT
+	if (IFROOT) PRINTFB("Initializing VkFFT (OpenCL)\n");
+	clplanX=adda_vkfft_create(gridX,3*local_Nz*smallY,&bufXmatrix);
+	clplanY=adda_vkfft_create(gridY,3*gridZ*local_gridX,&bufslices_tr);
+	clplanZ=adda_vkfft_create(gridZ,3*gridY*local_gridX,&bufslices);
+#	else
 #	ifdef CLFFT_APPLE
 	cl_int err; // error code
 #	else
@@ -819,6 +843,7 @@ static void fftInitAfterD(void)
 		"Z = "FFORMPT"\n\n",
 		DiffSystemTime(tvp,tvp+1),DiffSystemTime(tvp,tvp+3),DiffSystemTime(tvp+1,tvp+2),DiffSystemTime(tvp+2,tvp+3));
 #	endif
+#	endif // ADDA_OCL_VKFFT
 #elif defined(FFTW3) && !defined(ADDA_CUDA) // CPU MatVec plans
 	int lot;
 	fftw_iodim dims,howmany_dims[2];
@@ -1006,6 +1031,10 @@ void InitDmatrix(void)
  */
 {
 	int i,j,k,kcor,Dcomp;
+	int cuda_green_fft_used=0;
+	int cuda_green_point_used=0;
+	int cuda_green_fused_used=0;
+	int cuda_green_nloc_used=0;
 	size_t x,y,z,indexfrom,indexto,ind,index,Dsize,D2sizeTot;
 	double invNgrid;
 	int nnn; // multiplier used for reduced_FFT or not reduced; 1 or 2
@@ -1312,8 +1341,145 @@ void InitDmatrix(void)
 	/* fill Dmatrix with 0, this if to fill the possible gap between e.g. boxY and gridY/2; (and for R=0) probably
 	 * faster than using a lot of conditionals
 	 */
-	for (ind=0;ind<Dsize;ind++) Dmatrix[ind]=0;
+	/* Opt-in resident GPU path: construct the point-dipole Green tensor,
+	 * perform all six 3-D cuFFTs and transfer ONLY the final spectrum. This
+	 * skips the intermediate GPU -> CPU -> GPU copies of the two-step CUDA
+	 * path while preserving the existing Green and FFT math. */
+#if defined(ADDA_CUDA) && !defined(PARALLEL) && !defined(SPARSE)
+	{
+		const char *fused=getenv("ADDA_CUDA_GREEN_FUSED");
+		if (fused!=NULL && strcmp(fused,"1")==0 &&
+		    reduced_FFT && !surface && IntRelation==G_POINT_DIP &&
+		    gridY%2==0 && gridZ%2==0 &&
+		    boxX>0 && boxY>0 && boxZ>0 &&
+		    (size_t)boxX<=gridX/2 && (size_t)boxY<=gridY/2 &&
+		    (size_t)boxZ<=gridZ/2) {
+#ifdef ADDA_SINGLE
+			const size_t real_bytes=sizeof(float);
+#else
+			const size_t real_bytes=sizeof(double);
+#endif
+			if (sizeof(doublecomplex)!=2*real_bytes ||
+			    adda_cuda_backend_real_bytes()!=(int)real_bytes)
+				LogError(ONE_POS,"CUDA fused Green complex precision/ABI mismatch");
+			if (adda_cuda_green_point_fft_reduced(gridX,gridY,gridZ,
+			                                      boxX,boxY,boxZ,
+			                                      dsX,dsY,dsZ,WaveNum,Dmatrix)!=0)
+				LogError(ONE_POS,"CUDA fused Green point-dipole FFT failed: %s",
+				         adda_cuda_matvec_last_error());
+			cuda_green_fused_used=1;
+			cuda_green_point_used=1;
+			cuda_green_fft_used=1;
+			if (IFROOT) PrintBoth(logfile,
+				"Green backend: CUDA fused (point dipoles + FFT).\n");
+		}
+	}
+#endif
+	/* The nonlocal Green models have a separate fused GPU path. Unlike
+	 * point-dipole Green, this uses the original NLOC or NLOC_AV equation,
+	 * including cube averaging; all six FFTs run before the sole D2H copy. */
+#if defined(ADDA_CUDA) && !defined(PARALLEL) && !defined(SPARSE)
+	if (!cuda_green_fused_used && reduced_FFT && !surface && !rectDip &&
+	    (IntRelation==G_NLOC || IntRelation==G_NLOC_AV) &&
+	    gridY%2==0 && gridZ%2==0 &&
+	    boxX>0 && boxY>0 && boxZ>0 &&
+	    (size_t)boxX<=gridX/2 && (size_t)boxY<=gridY/2 &&
+	    (size_t)boxZ<=gridZ/2) {
+		const char *fused_nloc=getenv("ADDA_CUDA_GREEN_NLOC_FUSED");
+		if (fused_nloc!=NULL && strcmp(fused_nloc,"1")==0) {
+#ifdef ADDA_SINGLE
+			const size_t real_bytes=sizeof(float);
+#else
+			const size_t real_bytes=sizeof(double);
+#endif
+			if (sizeof(doublecomplex)!=2*real_bytes ||
+			    adda_cuda_backend_real_bytes()!=(int)real_bytes)
+				LogError(ONE_POS,"CUDA fused nonlocal Green precision/ABI mismatch");
+			if (adda_cuda_green_nloc_fft_reduced(gridX,gridY,gridZ,
+			                                     boxX,boxY,boxZ,
+			                                     dsX,dsY,dsZ,
+			                                     gridspace,nloc_Rp,
+			                                     (IntRelation==G_NLOC_AV),Dmatrix)!=0)
+				LogError(ONE_POS,"CUDA fused nonlocal Green failed: %s",
+				         adda_cuda_matvec_last_error());
+			cuda_green_fused_used=1;
+			cuda_green_nloc_used=1;
+			cuda_green_fft_used=1;
+			if (IFROOT) PrintBoth(logfile,
+				"Green backend: CUDA fused nonlocal (%s).\n",
+				IntRelation==G_NLOC_AV ? "nloc_av" : "nloc");
+		}
+	}
+#endif
+	if (!cuda_green_fused_used) for (ind=0;ind<Dsize;ind++) Dmatrix[ind]=0;
 	// fill Dmatrix with values of Green's tensor
+	#if defined(ADDA_CUDA) && !defined(PARALLEL)
+	/* The point-dipole dyadic is the only supported GPU spatial Green model.
+	 * All other interaction prescriptions retain the original C99 evaluation.
+	 * The CUDA kernel writes the same reduced [z][y][x][6] tensor layout
+	 * expected by the CPU FFT and by adda_cuda_green_fft_reduced(). */
+	if (!cuda_green_fused_used &&
+	    reduced_FFT && !surface && IntRelation==G_POINT_DIP &&
+	    gridY%2==0 && gridZ%2==0 &&
+	    boxX>0 && boxY>0 && boxZ>0 &&
+	    (size_t)boxX<=gridX/2 && (size_t)boxY<=gridY/2 &&
+	    (size_t)boxZ<=gridZ/2) {
+		const char *point_green=getenv("ADDA_CUDA_GREEN_POINT");
+		if (point_green!=NULL && strcmp(point_green,"1")==0) {
+			#ifdef ADDA_SINGLE
+			const size_t real_bytes=sizeof(float);
+			#else
+			const size_t real_bytes=sizeof(double);
+			#endif
+			if (sizeof(doublecomplex)!=2*real_bytes ||
+			    adda_cuda_backend_real_bytes()!=(int)real_bytes)
+				LogError(ONE_POS,"CUDA spatial Green precision/ABI mismatch");
+			if (adda_cuda_green_point_spatial(gridX,gridY,gridZ,
+			                                  boxX,boxY,boxZ,dsX,dsY,dsZ,
+			                                  WaveNum,Dmatrix)!=0)
+				LogError(ONE_POS,"CUDA spatial Green point-dipole failed: %s",
+				         adda_cuda_matvec_last_error());
+			cuda_green_point_used=1;
+			if (IFROOT) PrintBoth(logfile,
+				"Spatial Green backend: CUDA (point dipoles, 6 tensor components).\n");
+		}
+	}
+	#endif
+#if defined(ADDA_CUDA) && !defined(PARALLEL)
+	/* GPU nonlocal Green is an exact counterpart of InterTerm_nloc_both.
+	 * Only the reduced, cubic-voxel, free-space case is supported. Preserve
+	 * the default CPU path and all other interaction prescriptions. */
+	if (!cuda_green_fused_used && !cuda_green_point_used &&
+	    reduced_FFT && !surface && !rectDip &&
+	    (IntRelation==G_NLOC || IntRelation==G_NLOC_AV) &&
+	    gridY%2==0 && gridZ%2==0 &&
+	    boxX>0 && boxY>0 && boxZ>0 &&
+	    (size_t)boxX<=gridX/2 && (size_t)boxY<=gridY/2 &&
+	    (size_t)boxZ<=gridZ/2) {
+		const char *cuda_nloc=getenv("ADDA_CUDA_GREEN_NLOC");
+		if (cuda_nloc!=NULL && strcmp(cuda_nloc,"1")==0) {
+#ifdef ADDA_SINGLE
+			const size_t real_bytes=sizeof(float);
+#else
+			const size_t real_bytes=sizeof(double);
+#endif
+			if (sizeof(doublecomplex)!=2*real_bytes ||
+			    adda_cuda_backend_real_bytes()!=(int)real_bytes)
+				LogError(ONE_POS,"CUDA nonlocal Green precision/ABI mismatch");
+			if (adda_cuda_green_nloc_spatial(gridX,gridY,gridZ,
+			                                 boxX,boxY,boxZ,
+			                                 dsX,dsY,dsZ,gridspace,nloc_Rp,
+			                                 (IntRelation==G_NLOC_AV),Dmatrix)!=0)
+				LogError(ONE_POS,"CUDA nonlocal Green failed: %s",
+				         adda_cuda_matvec_last_error());
+			cuda_green_nloc_used=1;
+			if (IFROOT) PrintBoth(logfile,
+				"Spatial Green backend: CUDA nonlocal (%s).\n",
+				IntRelation==G_NLOC_AV ? "nloc_av" : "nloc");
+		}
+	}
+#endif
+	if (!cuda_green_point_used && !cuda_green_nloc_used) {
 	for(k=nnn*local_z0;k<nnn*local_z1;k++) {
 		// correction of k is relevant only if reduced_FFT is not used
 		if (k>(int)smallZ) kcor=k-gridZ;
@@ -1327,11 +1493,39 @@ void InitDmatrix(void)
 			if (i!=0 || j!=0 || kcor!=0) (*InterTerm_int)(i,j,kcor,Dmatrix+index);
 		}
 	} // end of i,j,k loop
+	} // end of CPU spatial Green fallback
 	if (IFROOT) PRINTFB("Fourier transform of Dmatrix\n");
 #ifdef PRECISE_TIMING
 	GET_SYSTEM_TIME(tvp+11); // same as the last time-stamp in the following loop
 	Elapsed(tvp+1,tvp+11,&Timing_Gcalc);
 #endif
+#if defined(ADDA_CUDA) && !defined(PARALLEL)
+	/* Exact replacement for the six X/Z/Y FFT chains, not a change of the
+	 * interaction tensor: the spatial six-component Green matrix above is
+	 * still calculated in C99 with the currently selected InterTerm_int.
+	 * CUDA reconstructs the y/z mirror parities and computes -FFT3(G)/N.
+	 * Initially opt-in for numerical parity testing. */
+		if (!cuda_green_fused_used && reduced_FFT && !surface &&
+		    gridY%2==0 && gridZ%2==0) {
+		const char *cuda_green=getenv("ADDA_CUDA_GREEN_FFT");
+		if (cuda_green!=NULL && strcmp(cuda_green,"1")==0) {
+#ifdef ADDA_SINGLE
+			const size_t real_bytes=sizeof(float);
+#else
+			const size_t real_bytes=sizeof(double);
+#endif
+			if (sizeof(doublecomplex)!=2*real_bytes ||
+			    adda_cuda_backend_real_bytes()!=(int)real_bytes)
+				LogError(ONE_POS,"CUDA initial Green FFT precision/ABI mismatch");
+			if (adda_cuda_green_fft_reduced(Dmatrix,gridX,gridY,gridZ,Dmatrix)!=0)
+				LogError(ONE_POS,"CUDA initial Green FFT failed: %s",
+				         adda_cuda_matvec_last_error());
+			cuda_green_fft_used=1;
+			if (IFROOT) PrintBoth(logfile,"Initial Green FFT backend: CUDA (6 components, reduced free-space).\n");
+		}
+	}
+#endif
+	if (!cuda_green_fft_used) {
 	for(Dcomp=0;Dcomp<NDCOMP;Dcomp++) { // main cycle over components of Dmatrix
 #ifdef PRECISE_TIMING
 		GET_SYSTEM_TIME(tvp+2);
@@ -1409,6 +1603,7 @@ void InitDmatrix(void)
 #endif
 		} // end slice X
 	} // end of Dcomp
+	} // end of CPU Green FFT fallback
 	// free vectors used for computation of Dmatrix; slice and slice_tr are freed after InitRmatrix
 	Free_cVector(D2matrix);
 #ifdef PARALLEL
@@ -1518,6 +1713,12 @@ void Free_FFT_Dmat(void)
 #endif
 #ifdef OPENCL
 	CL_CH_ERR(clFinish(command_queue)); // finish queue before freeing resources
+#	ifdef ADDA_OCL_VKFFT
+	adda_vkfft_destroy(clplanX);
+	adda_vkfft_destroy(clplanY);
+	adda_vkfft_destroy(clplanZ);
+	clplanX=clplanY=clplanZ=NULL;
+#	endif
 #	ifdef OCL_BLAS
 	if (IterMethod==IT_BICG_CS) { // currently, used only in one iterative solver
 		my_clReleaseBuffer(buftmp);

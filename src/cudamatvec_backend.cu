@@ -26,6 +26,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cstdio>
+#include <cmath>
 #include <stdint.h>
 
 /* The same CUDA source is compiled twice: once as the historical double
@@ -237,6 +238,34 @@ struct Context {
 Context g;
 char g_error[512] = {0};
 
+/* Far-field storage is separate from the MatVec and Krylov scratch. All
+ * per-angle scratch is capped independently of the number of requested
+ * directions; dipole groups use a grid-stride loop for large particles. */
+static const unsigned int FARFIELD_ANGLES_PER_TILE=32;
+static const unsigned int FARFIELD_MAX_GROUPS=256;
+static const unsigned int FARFIELD_THREADS=256;
+struct FarfieldState {
+    size_t ndip=0;
+    unsigned int groups=0;
+    cuDoubleComplex *d_pvec=nullptr;
+    unsigned short *d_position=nullptr;
+    double *d_directions=nullptr;
+    cuDoubleComplex *d_partials=nullptr;
+    cuDoubleComplex *d_output=nullptr;
+    bool initialized=false;
+};
+FarfieldState ff;
+
+void farfieldReleaseNoFail()
+{
+    if(ff.d_output) cudaFree(ff.d_output);
+    if(ff.d_partials) cudaFree(ff.d_partials);
+    if(ff.d_directions) cudaFree(ff.d_directions);
+    if(ff.d_position) cudaFree(ff.d_position);
+    if(ff.d_pvec) cudaFree(ff.d_pvec);
+    ff=FarfieldState{};
+}
+
 __host__ __device__ inline cuDoubleComplex cmul(const cuDoubleComplex a, const cuDoubleComplex b)
 {
     return make_cuDoubleComplex(a.x*b.x - a.y*b.y, a.x*b.y + a.y*b.x);
@@ -399,6 +428,11 @@ size_t explicitAllocationBytes()
     ADD_BYTES_IF(g.d_position,g.cfg.nrows,unsigned short);
     ADD_BYTES_IF(g.d_arg,g.cfg.nrows,cuDoubleComplex);
     ADD_BYTES_IF(g.d_result,g.cfg.nrows,cuDoubleComplex);
+    ADD_BYTES_IF(ff.d_pvec,3*ff.ndip,cuDoubleComplex);
+    ADD_BYTES_IF(ff.d_position,3*ff.ndip,unsigned short);
+    ADD_BYTES_IF(ff.d_directions,3*FARFIELD_ANGLES_PER_TILE,double);
+    ADD_BYTES_IF(ff.d_partials,3*FARFIELD_ANGLES_PER_TILE*FARFIELD_MAX_GROUPS,cuDoubleComplex);
+    ADD_BYTES_IF(ff.d_output,3*FARFIELD_ANGLES_PER_TILE,cuDoubleComplex);
     ADD_BYTES_IF(g.d_lanier_tmp,g.cfg.nrows,cuDoubleComplex);
     ADD_BYTES_IF(g.d_lanier_grid,g.lanierGridComplexCount,cuDoubleComplex);
     ADD_BYTES_IF(g.d_lanier_coeff,g.lanierCoeffComplexCount,cuDoubleComplex);
@@ -466,6 +500,7 @@ int requestedDevice(int configured)
 
 void freeContext()
 {
+    farfieldReleaseNoFail();
     if (g.cublas) { cublasDestroy(g.cublas); g.cublas = nullptr; }
     if (g.matvec_stop) { cudaEventDestroy(g.matvec_stop); g.matvec_stop = nullptr; }
     if (g.matvec_start) { cudaEventDestroy(g.matvec_start); g.matvec_start = nullptr; }
@@ -842,24 +877,26 @@ __global__ void lanierReducedMultiplyKernel(cuDoubleComplex *grid,
 __global__ void scatterSliceKernel(const cuDoubleComplex *arg, cuDoubleComplex *slice,
                                    const unsigned char *material, const unsigned short *position,
                                    const cuDoubleComplex *cc, size_t ndip, size_t boxX, size_t boxY,
-                                   size_t sliceN, int her)
+                                   int her)
 {
     const size_t i=blockIdx.x*static_cast<size_t>(blockDim.x)+threadIdx.x;
     if (i>=ndip) return;
     const size_t p=3*i, x=position[p], y=position[p+1], z=position[p+2];
-    const size_t index=z*(boxX*boxY)+y*boxX+x, mat=material[i];
+    /* Z FFT batch layout: [z][c][y][x], with 3*boxXY interleaved transforms. */
+    const size_t boxXY=boxX*boxY;
+    const size_t index=(3*z)*boxXY+y*boxX+x, mat=material[i];
 #pragma unroll
     for (int c=0;c<3;++c) {
         cuDoubleComplex a=arg[p+static_cast<size_t>(c)];
         if (her) a=cconj_hd(a);
-        slice[static_cast<size_t>(c)*sliceN+index]=cmul(cc[3*mat+static_cast<size_t>(c)],a);
+        slice[index+static_cast<size_t>(c)*boxXY]=cmul(cc[3*mat+static_cast<size_t>(c)],a);
     }
 }
 
 __global__ void sliceToPlaneBatchKernel(const cuDoubleComplex *slice, cuDoubleComplex *plane,
                                         size_t kz0, size_t activeSlices,
                                         size_t boxX, size_t boxY, size_t gridX,
-                                        size_t boxXY, size_t sliceN, size_t planeN)
+                                        size_t boxXY, size_t planeN)
 {
     const size_t i=blockIdx.x*static_cast<size_t>(blockDim.x)+threadIdx.x;
     const size_t batchPlaneN=static_cast<size_t>(ADDA_CUDA_SLICE_BATCH)*planeN;
@@ -868,11 +905,11 @@ __global__ void sliceToPlaneBatchKernel(const cuDoubleComplex *slice, cuDoubleCo
     const size_t local=i-b*planeN;
     const size_t x=local%gridX, y=local/gridX;
     const bool valid=(b<activeSlices && x<boxX && y<boxY);
-    const size_t src=valid ? (kz0+b)*boxXY+y*boxX+x : 0;
+    const size_t src=valid ? (kz0+b)*3*boxXY+y*boxX+x : 0;
 #pragma unroll
     for (int c=0;c<3;++c) {
         const size_t dst=(b*3+static_cast<size_t>(c))*planeN+local;
-        plane[dst]=valid ? slice[static_cast<size_t>(c)*sliceN+src]
+        plane[dst]=valid ? slice[src+static_cast<size_t>(c)*boxXY]
                          : make_cuDoubleComplex(0.0,0.0);
     }
 }
@@ -924,7 +961,7 @@ __global__ void spectralMultiplySliceBatchKernel(cuDoubleComplex *plane, const c
 __global__ void planeToSliceBatchKernel(const cuDoubleComplex *plane, cuDoubleComplex *slice,
                                         size_t kz0, size_t activeSlices,
                                         size_t boxX, size_t gridX, size_t boxXY,
-                                        size_t sliceN, size_t planeN)
+                                        size_t planeN)
 {
     const size_t i=blockIdx.x*static_cast<size_t>(blockDim.x)+threadIdx.x;
     const size_t activeN=activeSlices*boxXY;
@@ -932,26 +969,27 @@ __global__ void planeToSliceBatchKernel(const cuDoubleComplex *plane, cuDoubleCo
     const size_t b=i/boxXY;
     const size_t local=i-b*boxXY;
     const size_t x=local%boxX, y=local/boxX;
-    const size_t src=y*gridX+x, dst=(kz0+b)*boxXY+local;
+    const size_t src=y*gridX+x, dst=(kz0+b)*3*boxXY+local;
 #pragma unroll
     for (int c=0;c<3;++c)
-        slice[static_cast<size_t>(c)*sliceN+dst]=plane[(b*3+static_cast<size_t>(c))*planeN+src];
+        slice[dst+static_cast<size_t>(c)*boxXY]=plane[(b*3+static_cast<size_t>(c))*planeN+src];
 }
 
 __global__ void gatherSliceKernel(const cuDoubleComplex *arg, cuDoubleComplex *result,
                                   const cuDoubleComplex *slice, const unsigned char *material,
                                   const unsigned short *position, const cuDoubleComplex *cc,
-                                  size_t ndip, size_t boxX, size_t boxY, size_t sliceN, int her)
+                                  size_t ndip, size_t boxX, size_t boxY, int her)
 {
     const size_t i=blockIdx.x*static_cast<size_t>(blockDim.x)+threadIdx.x;
     if (i>=ndip) return;
     const size_t p=3*i, x=position[p], y=position[p+1], z=position[p+2];
-    const size_t index=z*(boxX*boxY)+y*boxX+x, mat=material[i];
+    const size_t boxXY=boxX*boxY;
+    const size_t index=(3*z)*boxXY+y*boxX+x, mat=material[i];
 #pragma unroll
     for (int c=0;c<3;++c) {
         cuDoubleComplex a=arg[p+static_cast<size_t>(c)];
         if (her) a=cconj_hd(a);
-        cuDoubleComplex r=cadd_hd(a,cmul(cc[3*mat+static_cast<size_t>(c)],slice[static_cast<size_t>(c)*sliceN+index]));
+        cuDoubleComplex r=cadd_hd(a,cmul(cc[3*mat+static_cast<size_t>(c)],slice[index+static_cast<size_t>(c)*boxXY]));
         if (her) r=cconj_hd(r);
         result[p+static_cast<size_t>(c)]=r;
     }
@@ -1269,14 +1307,20 @@ int createPlans()
     const int gy=toInt(g.cfg.gridY,"gridY"); if (gy<0) return -1;
     const int gz=toInt(g.cfg.gridZ,"gridZ"); if (gz<0) return -1;
     if (g.slice_fft) {
-        const int boxXY=toInt(g.boxXY,"boxX*boxY"); if (boxXY<0) return -1;
+        size_t zBatchSize=0;
+        if (!checkedMul(static_cast<size_t>(3),g.boxXY,zBatchSize)) {
+            setError("overflow while calculating 3*boxX*boxY CUDA slice Z batch");
+            return -1;
+        }
+        const int zBatch=toInt(zBatchSize,"3*boxX*boxY"); if (zBatch<0) return -1;
         const int planeN=toInt(g.planeN,"gridX*gridY"); if (planeN<0) return -1;
         size_t workZ=0,workXY=0;
         int dimZ[1]={gz},embedZ[1]={gz};
         if (failCufft(cufftCreate(&g.planZ),"cufftCreate(slice Z)") ||
             failCufft(cufftSetAutoAllocation(g.planZ,0),"cufftSetAutoAllocation(slice Z)") ||
-            failCufft(cufftMakePlanMany(g.planZ,1,dimZ,embedZ,boxXY,1,embedZ,boxXY,1,
-                                        CUFFT_Z2Z,boxXY,&workZ),"cufftMakePlanMany(slice Z)")) return -1;
+            /* In-place [z][c][y][x]: 3*boxXY 1-D Z transforms, one cuFFT call. */
+            failCufft(cufftMakePlanMany(g.planZ,1,dimZ,embedZ,zBatch,1,embedZ,zBatch,1,
+                                        CUFFT_Z2Z,zBatch,&workZ),"cufftMakePlanMany(slice Z batched components)")) return -1;
         int dims2[2]={gy,gx};
         if (failCufft(cufftCreate(&g.planXY),"cufftCreate(slice XY)") ||
             failCufft(cufftSetAutoAllocation(g.planXY,0),"cufftSetAutoAllocation(slice XY)") ||
@@ -1327,6 +1371,549 @@ int executeMixedSurfaceForward()
     return 0;
 }
 
+/* Far-field amplitudes: each first-pass CTA reduces one dipole group for one
+ * direction; the second pass reduces the groups and applies the transverse
+ * projector, origin phase and optional IGT_SO correction. Both phases remain
+ * entirely on the GPU. */
+__device__ inline void farfieldSinCos(AddaCudaReal angle, AddaCudaReal *s, AddaCudaReal *c)
+{
+#ifdef ADDA_CUDA_SINGLE_BACKEND
+    sincosf(angle,s,c);
+#else
+    sincos(angle,s,c);
+#endif
+}
+
+__device__ inline void farfieldBlockReduce(cuDoubleComplex *sx,cuDoubleComplex *sy,
+                                            cuDoubleComplex *sz)
+{
+    for (unsigned int offset=blockDim.x/2;offset>0;offset>>=1) {
+        __syncthreads();
+        if (threadIdx.x<offset) {
+            const unsigned int peer=threadIdx.x+offset;
+            sx[threadIdx.x]=cadd_hd(sx[threadIdx.x],sx[peer]);
+            sy[threadIdx.x]=cadd_hd(sy[threadIdx.x],sy[peer]);
+            sz[threadIdx.x]=cadd_hd(sz[threadIdx.x],sz[peer]);
+        }
+    }
+    __syncthreads();
+}
+
+__global__ void farfieldPartialsKernel(const cuDoubleComplex *pvec,
+                                       const unsigned short *position,size_t ndip,
+                                       const double *directions_xyz,
+                                       AddaCudaReal kdX,AddaCudaReal kdY,AddaCudaReal kdZ,
+                                       cuDoubleComplex *partials)
+{
+    __shared__ cuDoubleComplex sx[256],sy[256],sz[256];
+    const unsigned int angle=blockIdx.y, group=blockIdx.x, tid=threadIdx.x;
+    const AddaCudaReal nx=static_cast<AddaCudaReal>(directions_xyz[3u*angle]);
+    const AddaCudaReal ny=static_cast<AddaCudaReal>(directions_xyz[3u*angle+1u]);
+    const AddaCudaReal nz=static_cast<AddaCudaReal>(directions_xyz[3u*angle+2u]);
+    const AddaCudaReal kx=kdX*nx,ky=kdY*ny,kz=kdZ*nz;
+    cuDoubleComplex x=make_cuDoubleComplex(0,0),y=x,z=x;
+    const size_t stride=static_cast<size_t>(gridDim.x)*blockDim.x;
+    for (size_t j=static_cast<size_t>(group)*blockDim.x+tid;j<ndip;j+=stride) {
+        const size_t p=3*j;
+        const AddaCudaReal phase=-(kx*position[p]+ky*position[p+1]+kz*position[p+2]);
+        AddaCudaReal sn,cs;
+        farfieldSinCos(phase,&sn,&cs);
+        const cuDoubleComplex e=make_cuDoubleComplex(cs,sn);
+        x=cadd_hd(x,cmul(pvec[p],e));
+        y=cadd_hd(y,cmul(pvec[p+1],e));
+        z=cadd_hd(z,cmul(pvec[p+2],e));
+    }
+    sx[tid]=x; sy[tid]=y; sz[tid]=z;
+    farfieldBlockReduce(sx,sy,sz);
+    if (tid==0) {
+        const size_t dst=3*(static_cast<size_t>(angle)*gridDim.x+group);
+        partials[dst]=sx[0]; partials[dst+1]=sy[0]; partials[dst+2]=sz[0];
+    }
+}
+
+__global__ void farfieldFinishKernel(const cuDoubleComplex *partials,
+                                     unsigned int groups,const double *directions_xyz,
+                                     AddaCudaReal kdX,AddaCudaReal kdY,AddaCudaReal kdZ,
+                                     AddaCudaReal originX,AddaCudaReal originY,
+                                     AddaCudaReal originZ,AddaCudaReal wave_num,
+                                     int igt_so,cuDoubleComplex *out)
+{
+    __shared__ cuDoubleComplex sx[256],sy[256],sz[256];
+    const unsigned int angle=blockIdx.x,tid=threadIdx.x;
+    cuDoubleComplex x=make_cuDoubleComplex(0,0),y=x,z=x;
+    for (unsigned int group=tid;group<groups;group+=blockDim.x) {
+        const size_t p=3*(static_cast<size_t>(angle)*groups+group);
+        x=cadd_hd(x,partials[p]); y=cadd_hd(y,partials[p+1]); z=cadd_hd(z,partials[p+2]);
+    }
+    sx[tid]=x;sy[tid]=y;sz[tid]=z;
+    farfieldBlockReduce(sx,sy,sz);
+    if (tid==0) {
+        const AddaCudaReal nx=static_cast<AddaCudaReal>(directions_xyz[3u*angle]);
+        const AddaCudaReal ny=static_cast<AddaCudaReal>(directions_xyz[3u*angle+1u]);
+        const AddaCudaReal nz=static_cast<AddaCudaReal>(directions_xyz[3u*angle+2u]);
+        const cuDoubleComplex dot=cadd_hd(cadd_hd(cscale_hd(sx[0],nx),
+                                                 cscale_hd(sy[0],ny)),cscale_hd(sz[0],nz));
+        const AddaCudaReal phase=-wave_num*(originX*nx+originY*ny+originZ*nz);
+        AddaCudaReal sn,cs;
+        farfieldSinCos(phase,&sn,&cs);
+        AddaCudaReal scale=wave_num*wave_num*wave_num;
+        if (igt_so) {
+            const AddaCudaReal xcorr=kdX*nx,ycorr=kdY*ny,zcorr=kdZ*nz;
+            scale*=static_cast<AddaCudaReal>(1)-
+                (xcorr*xcorr+ycorr*ycorr+zcorr*zcorr)/static_cast<AddaCudaReal>(24);
+        }
+        const cuDoubleComplex factor=make_cuDoubleComplex(scale*sn,-scale*cs);
+        const size_t dst=3u*angle;
+        out[dst]=cmul(factor,csub_hd(sx[0],cscale_hd(dot,nx)));
+        out[dst+1]=cmul(factor,csub_hd(sy[0],cscale_hd(dot,ny)));
+        out[dst+2]=cmul(factor,csub_hd(sz[0],cscale_hd(dot,nz)));
+    }
+}
+__global__ void crossSectionPartialKernel(const cuDoubleComplex *pvec,
+                                          const cuDoubleComplex *einc,
+                                          const unsigned char *material,
+                                          const double *coeffs,size_t ndip,
+                                          int nmat,int mode,double *partials)
+{
+    __shared__ double s[256];
+    const unsigned int tid=threadIdx.x;
+    const size_t i=static_cast<size_t>(blockIdx.x)*blockDim.x+tid;
+    double value=0.0;
+    if(i<ndip) {
+        const size_t p=3*i;
+        const int mat=(mode==0)?static_cast<int>(material[i]):0;
+        if(mode!=0 || mat<nmat) {
+            for(int c=0;c<3;c++) {
+                const cuDoubleComplex a=pvec[p+c];
+                const double ar=static_cast<double>(a.x),ai=static_cast<double>(a.y);
+                if(mode==0) value+=coeffs[3*mat+c]*(ar*ar+ai*ai);
+                else {
+                    const cuDoubleComplex b=einc[p+c];
+                    const double br=static_cast<double>(b.x),bi=static_cast<double>(b.y);
+                    value+=(mode==1 ? ai*br-ar*bi : ai*br+ar*bi);
+                }
+            }
+        }
+    }
+    s[tid]=value;
+    __syncthreads();
+    for(unsigned int offset=blockDim.x/2;offset;offset>>=1) {
+        if(tid<offset)s[tid]+=s[tid+offset];
+        __syncthreads();
+    }
+    if(tid==0)partials[blockIdx.x]=s[0];
+}
+__global__ void crossSectionFinishKernel(const double *partials,
+                                         size_t blocks,double *result)
+{
+    __shared__ double s[256];
+    const unsigned int tid=threadIdx.x;
+    double val=0.0;
+    for(size_t i=tid;i<blocks;i+=blockDim.x)val+=partials[i];
+    s[tid]=val;
+    __syncthreads();
+    for(unsigned int offset=blockDim.x/2;offset;offset>>=1) {
+        if(tid<offset)s[tid]+=s[tid+offset];
+        __syncthreads();
+    }
+    if(tid==0)result[0]=s[0];
+}
+
+/* Exact static nonlocal Green dyadic from InterTerm_nloc_both in interaction.c.
+ * The Gaussian width Rp is a physical length; all intermediate calculations
+ * remain in FP64 for both single- and double-precision ADDA backends.
+ * No use is made of the point-dipole approximation for this formulation. */
+__device__ inline double nlocGammaScaled(const double s,const double x,
+                                         const double expMx)
+{
+    double ap=s;
+    double del=1.0/s,sum=del;
+    for (int iter=0;iter<128;iter++) {
+        ap+=1.0;
+        del*=x/ap;
+        sum+=del;
+        if (fabs(del)<=fabs(sum)*2.22044604925031308085e-16)break;
+    }
+    return sum*expMx;
+}
+
+__device__ inline double nlocAvgGaussianCube(double x,const double d,
+                                              const double rp)
+{
+    x=fabs(x);
+    const double root2=1.41421356237309504880;
+    const double y=x/(root2*rp);
+    const double z=d/(2.0*root2*rp);
+    return (x<1.0 ? erf(y+z)-erf(y-z) : erfc(y-z)-erfc(y+z))/d;
+}
+
+__global__ void greenNlocSpatialKernel(cuDoubleComplex *spatial,
+                                       size_t nx,size_t ny,size_t nz,
+                                       size_t boxX,size_t boxY,size_t boxZ,
+                                       double dsX,double dsY,double dsZ,
+                                       double d,double rp,int averaged)
+{
+    const size_t index=static_cast<size_t>(blockIdx.x)*blockDim.x+threadIdx.x;
+    const size_t n=nx*(ny/2)*(nz/2);
+    if(index>=n)return;
+    const size_t x=index%nx,y=(index/nx)%(ny/2),z=index/(nx*(ny/2));
+    const size_t base=6*index;
+    if((x>=boxX && x<=nx-boxX) || y>=boxY || z>=boxZ ||
+       (x==0 && y==0 && z==0)) {
+        for(int c=0;c<6;c++)spatial[base+c]=make_cuDoubleComplex(0,0);
+        return;
+    }
+    const double i=(x<boxX)?static_cast<double>(x):
+                    (static_cast<double>(x)-static_cast<double>(nx));
+    const double rx=i*dsX,ry=static_cast<double>(y)*dsY,
+                 rz=static_cast<double>(z)*dsZ;
+    const double rr=sqrt(rx*rx+ry*ry+rz*rz);
+    const double invr=1.0/rr,invr3=invr*invr*invr;
+    const double ux=rx*invr,uy=ry*invr,uz=rz*invr;
+    const double q[6]={ux*ux,ux*uy,ux*uz,uy*uy,uy*uz,uz*uz};
+    double t1,t2;
+    if(rp==0.0) {
+        t1=invr3;
+        t2=0.0;
+        if(averaged){
+            const double rn=rr/d;
+            if(rn<=0.86602540378443864676) {
+                double weight=1.0;
+                const double u[3]={ux,uy,uz};
+                for(int c=0;c<3;c++){
+                    const double v=rn*fabs(u[c]);
+                    if(v>0.5){weight=0;break;}
+                    if(v==0.5)weight*=0.5;
+                }
+                t2=4.18879020478639098462*weight;
+            }
+        }
+    }
+    else {
+        const double invRp3=1.0/(rp*rp*rp);
+        const double sx=0.70710678118654752440*rr/rp;
+        const double xx=sx*sx;
+        const double expMx=exp(-xx);
+        if(xx>1.0){
+            const double lowerGamma=1.32934038817913702047*erf(sx)-
+                                    sx*(1.5+xx)*expMx;
+            t1=0.75225277806367504926*lowerGamma*invr3;
+        }
+        else{
+            t1=0.26596152026762178529*xx*
+                nlocGammaScaled(2.5,xx,expMx)*invRp3;
+        }
+        if(averaged){
+            t2=0.52359877559829887308*
+               nlocAvgGaussianCube(rx,d,rp)*
+               nlocAvgGaussianCube(ry,d,rp)*
+               nlocAvgGaussianCube(rz,d,rp);
+        }
+        else{
+            t2=expMx*invRp3*0.26596152026762178529;
+        }
+    }
+    for(int c=0;c<6;c++){
+        const double v=3.0*t1*q[c]-
+                       ((c==0 || c==3 || c==5)?(t1+t2):0.0);
+        spatial[base+c]=make_cuDoubleComplex(static_cast<AddaCudaReal>(v),0);
+    }
+}
+
+__global__ void greenPointSpatialKernel(cuDoubleComplex *spatial,
+                                        size_t nx,size_t ny,size_t nz,
+                                        size_t boxX,size_t boxY,size_t boxZ,
+                                        double dsX,double dsY,double dsZ,
+                                        double wave_num)
+{
+    const size_t index=static_cast<size_t>(blockIdx.x)*blockDim.x+threadIdx.x;
+    const size_t n=nx*(ny/2)*(nz/2);
+    if(index>=n)return;
+    const size_t x=index%nx,y=(index/nx)%(ny/2),z=index/(nx*(ny/2));
+    const size_t base=6*index;
+    if((x>=boxX && x<=nx-boxX) || y>=boxY || z>=boxZ ||
+       (x==0 && y==0 && z==0)) {
+        for(int c=0;c<6;c++)spatial[base+c]=make_cuDoubleComplex(0,0);
+        return;
+    }
+    const double i=(x<boxX)?static_cast<double>(x):
+                    (static_cast<double>(x)-static_cast<double>(nx));
+    const double rx=i*dsX,ry=static_cast<double>(y)*dsY,
+                 rz=static_cast<double>(z)*dsZ;
+    const double rr=sqrt(rx*rx+ry*ry+rz*rz);
+    const double invr=1.0/rr,invr3=invr*invr*invr;
+    const double ux=rx*invr,uy=ry*invr,uz=rz*invr;
+    const double q[6]={ux*ux,ux*uy,ux*uz,uy*uy,uy*uz,uz*uz};
+    const double kr=wave_num*rr,kr2=kr*kr;
+    const double t1=3.0-kr2,t2=-3.0*kr,t3=kr2-1.0;
+    const double er=cos(kr)*invr3,ei=sin(kr)*invr3;
+    for(int c=0;c<6;c++){
+        const bool diag=(c==0 || c==3 || c==5);
+        const double re=t1*q[c]+(diag?t3:0.0);
+        const double im=t2*q[c]+(diag?kr:0.0);
+        spatial[base+c]=make_cuDoubleComplex(
+            static_cast<AddaCudaReal>(re*er-im*ei),
+            static_cast<AddaCudaReal>(re*ei+im*er));
+    }
+}
+
+__global__ void greenExpandKernel(const cuDoubleComplex *spatial,
+                                  cuDoubleComplex *grid,size_t nx,size_t ny,
+                                  size_t nz,int component)
+{
+    const size_t index=static_cast<size_t>(blockIdx.x)*blockDim.x+threadIdx.x;
+    const size_t nxy=nx*ny,n=nxy*nz;
+    if(index>=n)return;
+    const size_t x=index%nx,y=(index/nx)%ny,z=index/nxy;
+    const bool negativeY=(y>ny/2),negativeZ=(z>nz/2);
+    const size_t yy=negativeY?ny-y:y,zz=negativeZ?nz-z:z;
+    if(yy>=ny/2 || zz>=nz/2) {
+        grid[index]=make_cuDoubleComplex(0,0);
+        return;
+    }
+    cuDoubleComplex value=spatial[6*((zz*(ny/2)+yy)*nx+x)+component];
+    if((negativeY && (component==1 || component==4)) ^
+       (negativeZ && (component==2 || component==4))) {
+        value.x=-value.x;
+        value.y=-value.y;
+    }
+    grid[index]=value;
+}
+__global__ void greenExtractKernel(const cuDoubleComplex *grid,
+                                   cuDoubleComplex *spectral,
+                                   size_t nx,size_t ny,size_t nz,int component)
+{
+    const size_t index=static_cast<size_t>(blockIdx.x)*blockDim.x+threadIdx.x;
+    const size_t nyout=ny/2+1,nzout=nz/2+1,outputCount=nx*nyout*nzout;
+    if(index>=outputCount)return;
+    const size_t y=index%nyout,z=(index/nyout)%nzout,x=index/(nyout*nzout);
+    const cuDoubleComplex value=grid[(z*ny+y)*nx+x];
+    const AddaCudaReal factor=static_cast<AddaCudaReal>(-1.0/
+                                                        static_cast<double>(nx*ny*nz));
+    spectral[6*index+component]=make_cuDoubleComplex(factor*value.x,factor*value.y);
+}
+__global__ void incidentPlaneKernel(const double *xyz,size_t ndip,
+                                    double cx,double cy,double cz,
+                                    double px,double py,double pz,
+                                    double ex,double ey,double ez,
+                                    double wave_num,cuDoubleComplex *out)
+{
+    const size_t i=static_cast<size_t>(blockIdx.x)*blockDim.x+threadIdx.x;
+    if(i>=ndip)return;
+    const size_t v=3*i;
+    const double phase=wave_num*((xyz[v]-cx)*px+(xyz[v+1]-cy)*py+
+                                 (xyz[v+2]-cz)*pz);
+    const double cs=cos(phase),sn=sin(phase);
+    const double pol[3]={ex,ey,ez};
+    for(int c=0;c<3;c++)
+        out[v+c]=make_cuDoubleComplex(static_cast<AddaCudaReal>(cs*pol[c]),
+                                      static_cast<AddaCudaReal>(sn*pol[c]));
+}
+/* Exact GenerateB.c:514-578 Gaussian beams, in double precision even for
+ * the ADDA_CUDA_SINGLE_BACKEND output. The C99 implementation uses a double
+ * complex Q, psi0, t1, t2, t3 and ctemp; this private GPU type deliberately
+ * implements those same elementary operations without float intermediates. */
+struct GaussianComplex64 {
+    double re,im;
+    __device__ GaussianComplex64(double r=0.0,double i=0.0):re(r),im(i){}
+};
+__device__ inline GaussianComplex64 operator+(GaussianComplex64 a,GaussianComplex64 b)
+{ return GaussianComplex64(a.re+b.re,a.im+b.im); }
+__device__ inline GaussianComplex64 operator-(GaussianComplex64 a,GaussianComplex64 b)
+{ return GaussianComplex64(a.re-b.re,a.im-b.im); }
+__device__ inline GaussianComplex64 operator-(GaussianComplex64 a)
+{ return GaussianComplex64(-a.re,-a.im); }
+__device__ inline GaussianComplex64 operator*(GaussianComplex64 a,GaussianComplex64 b)
+{ return GaussianComplex64(a.re*b.re-a.im*b.im,a.re*b.im+a.im*b.re); }
+__device__ inline GaussianComplex64 operator/(GaussianComplex64 a,GaussianComplex64 b)
+{
+    const double d=b.re*b.re+b.im*b.im;
+    return GaussianComplex64((a.re*b.re+a.im*b.im)/d,(a.im*b.re-a.re*b.im)/d);
+}
+__device__ inline GaussianComplex64 gaussianComplexExp(GaussianComplex64 a)
+{
+    const double amplitude=exp(a.re);
+    return GaussianComplex64(amplitude*cos(a.im),amplitude*sin(a.im));
+}
+
+__global__ void incidentGaussianKernel(const double *coords_xyz,size_t ndip,
+                                       const double *p,int model,cuDoubleComplex *out)
+{
+    const size_t i=static_cast<size_t>(blockIdx.x)*blockDim.x+threadIdx.x;
+    if(i>=ndip)return;
+    const size_t j=3*i;
+    const double r0=coords_xyz[j]-p[0];
+    const double r1=coords_xyz[j+1]-p[1];
+    const double r2=coords_xyz[j+2]-p[2];
+    const double x=(r0*p[6]+r1*p[7]+r2*p[8])*p[13];
+    const double y=(r0*p[9]+r1*p[10]+r2*p[11])*p[13];
+    const double z=(r0*p[3]+r1*p[4]+r2*p[5])*p[14];
+    const double ro2=x*x+y*y;
+    const GaussianComplex64 I(0.0,1.0);
+    const GaussianComplex64 Q=GaussianComplex64(1.0)/(2*z-I);
+    const GaussianComplex64 psi0=(-I)*Q*gaussianComplexExp(I*Q*ro2);
+    const GaussianComplex64 ctemp=gaussianComplexExp(I*(p[12]*z/p[14]))*psi0;
+
+    GaussianComplex64 t1(1.0),t2(0.0),t3(0.0);
+    if(model!=1) {
+        const double s=p[15],s2=s*s;
+        const double x2_s=(ro2==0.0)?0.0:(x*x/ro2);
+        const GaussianComplex64 Q2=Q*Q;
+        const double ro4=ro2*ro2;
+        const GaussianComplex64 t4=s2*ro2*Q2;
+        const GaussianComplex64 t5=I*ro2*Q;
+        const GaussianComplex64 t6=ro4*Q2;
+        const GaussianComplex64 t7=x*s*Q;
+        if(model==3) {
+            t1=1-t4*(4*x2_s+t5);
+            t2=0;
+            t3=2*t7*(-1+I*Q*s2*(-4*t5+t6-2));
+        }
+        else { /* model==5, checked by the host ABI */
+            const double xy_s=(ro2==0.0)?0.0:(x*y/ro2);
+            const GaussianComplex64 t8=8+2*t5;
+            t1=1+t4*(-1-2*x2_s-t5+t4*(2+3*t5-0.5*t6+x2_s*t8));
+            t2=xy_s*t4*(-2+t4*t8);
+            t3=t7*(-2+t4*(6+2*t5+t4*(-20-10*t5+t6)));
+        }
+    }
+#pragma unroll
+    for(int c=0;c<3;c++){
+        const GaussianComplex64 e=ctemp*(p[6+c]*t1+p[9+c]*t2+p[3+c]*t3);
+        out[j+c]=make_cuDoubleComplex(static_cast<AddaCudaReal>(e.re),
+                                      static_cast<AddaCudaReal>(e.im));
+    }
+}
+
+/* Frp_mat pairwise formula (crosssec.c), accumulated in FP64 in both ADDA
+ * numerical modes. 'double2' deliberately avoids the cuDoubleComplex -> float
+ * macro used by the float32 build. No pairwise term is omitted or approximated. */
+__device__ __forceinline__ double2 radAddD(double2 a,double2 b)
+{
+    return make_double2(a.x+b.x,a.y+b.y);
+}
+__device__ __forceinline__ double2 radMulD(double2 a,double2 b)
+{
+    return make_double2(a.x*b.x-a.y*b.y,a.x*b.y+a.y*b.x);
+}
+__device__ __forceinline__ double2 radScaleD(double2 a,double b)
+{
+    return make_double2(a.x*b,a.y*b);
+}
+__device__ __forceinline__ double2 radLoadD(const cuDoubleComplex *p,size_t index)
+{
+    return make_double2(static_cast<double>(p[index].x),
+                        static_cast<double>(p[index].y));
+}
+
+__global__ void radiationForcePairsKernel(const cuDoubleComplex *pvec,
+                                          const cuDoubleComplex *einc,
+                                          const double *xyz,size_t ndip,
+                                          double wave_num,double prop_x,
+                                          double prop_y,double prop_z,
+                                          double *per_j_six,double *frp_xyz)
+{
+    __shared__ double sx[256],sy[256],sz[256];
+    const size_t j=static_cast<size_t>(blockIdx.x);
+    const unsigned int tid=threadIdx.x;
+    const size_t jj=3*j;
+    const double xj=xyz[jj],yj=xyz[jj+1],zj=xyz[jj+2];
+    const double2 pj[3]={radLoadD(pvec,jj),radLoadD(pvec,jj+1),radLoadD(pvec,jj+2)};
+    const double2 pc[3]={make_double2(pj[0].x,-pj[0].y),
+                         make_double2(pj[1].x,-pj[1].y),
+                         make_double2(pj[2].x,-pj[2].y)};
+    double sc[3]={0.0,0.0,0.0};
+    const double k2=wave_num*wave_num,k3=k2*wave_num;
+    for(size_t k=tid;k<ndip;k+=blockDim.x) {
+        if(k==j)continue;
+        const size_t kk=3*k;
+        double n[3]={xj-xyz[kk],yj-xyz[kk+1],zj-xyz[kk+2]};
+        const double r2=n[0]*n[0]+n[1]*n[1]+n[2]*n[2];
+        const double r=sqrt(r2);
+        const double inv_r=1.0/r;
+        n[0]*=inv_r; n[1]*=inv_r; n[2]*=inv_r;
+        const double kr=wave_num*r;
+        const double2 a=make_double2(cos(kr),sin(kr));
+        const double2 ab1=radMulD(make_double2(3.0/(r2*r2)-k2/r2,
+                                               -3.0*wave_num/(r*r2)),a);
+        const double2 ab2=radMulD(make_double2(-k2/r2,k3/r),a);
+        const double2 pk[3]={radLoadD(pvec,kk),radLoadD(pvec,kk+1),radLoadD(pvec,kk+2)};
+        double2 pn_j=make_double2(0.0,0.0),pn_k=pn_j,inp=pn_j;
+#pragma unroll
+        for(int c=0;c<3;c++){
+            pn_j=radAddD(pn_j,radScaleD(pc[c],n[c]));
+            pn_k=radAddD(pn_k,radScaleD(pk[c],n[c]));
+            inp=radAddD(inp,radMulD(pk[c],pc[c]));
+        }
+        const double2 temp=radScaleD(radMulD(pn_j,pn_k),-1.0);
+        const double2 c1n=radAddD(radScaleD(temp,5.0),inp);
+        const double2 c2n=radAddD(temp,inp);
+#pragma unroll
+        for(int c=0;c<3;c++){
+            const double2 c1=radAddD(radAddD(radScaleD(c1n,n[c]),
+                                              radMulD(pn_j,pk[c])),
+                                      radMulD(pn_k,pc[c]));
+            const double2 c2=radScaleD(c2n,n[c]);
+            sc[c]+=0.5*(radMulD(c1,ab1).x+radMulD(c2,ab2).x);
+        }
+    }
+    sx[tid]=sc[0];sy[tid]=sc[1];sz[tid]=sc[2];
+    for(unsigned int step=blockDim.x/2;step>0;step>>=1){
+        __syncthreads();
+        if(tid<step){
+            sx[tid]+=sx[tid+step];
+            sy[tid]+=sy[tid+step];
+            sz[tid]+=sz[tid+step];
+        }
+    }
+    __syncthreads();
+    if(tid==0){
+        /* cDotProd_Im(Pj,Einc_j) == Im(Pj . conj(Einc_j)). */
+        double imag_dot=0.0;
+#pragma unroll
+        for(int c=0;c<3;c++){
+            const double2 ei=radLoadD(einc,jj+c);
+            imag_dot+=pj[c].y*ei.x-pj[c].x*ei.y;
+        }
+        const double force=0.5*wave_num*imag_dot;
+        const double fi[3]={force*prop_x,force*prop_y,force*prop_z};
+        const double fs[3]={sx[0],sy[0],sz[0]};
+#pragma unroll
+        for(int c=0;c<3;c++){
+            per_j_six[6*j+c]=fi[c];
+            per_j_six[6*j+3+c]=fs[c];
+            if(frp_xyz!=nullptr)frp_xyz[jj+c]=fi[c]+fs[c];
+        }
+    }
+}
+
+/* One final block sums all j, no atomic additions and fixed FP64 reduction
+ * order. Layout matches per_j_six=[Finc xyz,Fsca xyz] per dipole. */
+__global__ void radiationForceFinishKernel(const double *per_j_six,size_t ndip,
+                                           double *totals_six)
+{
+    __shared__ double sums[6][256];
+    const unsigned int tid=threadIdx.x;
+    double local[6]={0.0,0.0,0.0,0.0,0.0,0.0};
+    for(size_t j=tid;j<ndip;j+=blockDim.x){
+#pragma unroll
+        for(int c=0;c<6;c++)local[c]+=per_j_six[6*j+c];
+    }
+#pragma unroll
+    for(int c=0;c<6;c++)sums[c][tid]=local[c];
+    for(unsigned int step=blockDim.x/2;step>0;step>>=1){
+        __syncthreads();
+        if(tid<step){
+#pragma unroll
+            for(int c=0;c<6;c++)sums[c][tid]+=sums[c][tid+step];
+        }
+    }
+    __syncthreads();
+    if(tid==0){
+#pragma unroll
+        for(int c=0;c<6;c++)totals_six[c]=sums[c][0];
+    }
+}
 } // namespace
 
 static int matvecInitCommon(const AddaCudaMatVecConfig *cfg,
@@ -1670,12 +2257,11 @@ int matvecGpuCoreSlice(const cuDoubleComplex *d_arg, cuDoubleComplex *d_result, 
     const int threads=256;
     const unsigned int dipBlocks=static_cast<unsigned int>((g.cfg.ndip+threads-1)/threads);
     scatterSliceKernel<<<dipBlocks,threads>>>(d_arg,g.d_slice,g.d_material,g.d_position,g.d_cc,
-                                              g.cfg.ndip,g.boxX,g.boxY,g.sliceN,her!=0);
+                                              g.cfg.ndip,g.boxX,g.boxY,her!=0);
     if (failCuda(cudaGetLastError(),"scatterSliceKernel launch")) return -1;
-    for (int c=0;c<3;++c) {
-        cufftDoubleComplex *ptr=reinterpret_cast<cufftDoubleComplex*>(g.d_slice+static_cast<size_t>(c)*g.sliceN);
-        if (failCufft(cufftExecZ2Z(g.planZ,ptr,ptr,CUFFT_FORWARD),"cufftExecZ2Z(slice Z forward)")) return -1;
-    }
+    if (failCufft(cufftExecZ2Z(g.planZ,reinterpret_cast<cufftDoubleComplex*>(g.d_slice),
+                              reinterpret_cast<cufftDoubleComplex*>(g.d_slice),CUFFT_FORWARD),
+                  "cufftExecZ2Z(slice Z batched forward)")) return -1;
     const size_t batchPlaneN=static_cast<size_t>(ADDA_CUDA_SLICE_BATCH)*g.planeN;
     const unsigned int planeBatchBlocks=static_cast<unsigned int>((batchPlaneN+threads-1)/threads);
     const int transposed=(!g.cfg.reduced_fft && her)?1:0;
@@ -1684,7 +2270,7 @@ int matvecGpuCoreSlice(const cuDoubleComplex *d_arg, cuDoubleComplex *d_result, 
         const size_t active=(remaining<static_cast<size_t>(ADDA_CUDA_SLICE_BATCH))
                           ? remaining : static_cast<size_t>(ADDA_CUDA_SLICE_BATCH);
         sliceToPlaneBatchKernel<<<planeBatchBlocks,threads>>>(g.d_slice,g.d_plane,kz0,active,
-            g.boxX,g.boxY,g.cfg.gridX,g.boxXY,g.sliceN,g.planeN);
+            g.boxX,g.boxY,g.cfg.gridX,g.boxXY,g.planeN);
         if (failCuda(cudaGetLastError(),"sliceToPlaneBatchKernel launch")) return -1;
         if (failCufft(cufftExecZ2Z(g.planXY,reinterpret_cast<cufftDoubleComplex*>(g.d_plane),
                                    reinterpret_cast<cufftDoubleComplex*>(g.d_plane),CUFFT_FORWARD),
@@ -1701,15 +2287,14 @@ int matvecGpuCoreSlice(const cuDoubleComplex *d_arg, cuDoubleComplex *d_result, 
         const size_t activeBoxN=active*g.boxXY;
         const unsigned int activeBoxBlocks=static_cast<unsigned int>((activeBoxN+threads-1)/threads);
         planeToSliceBatchKernel<<<activeBoxBlocks,threads>>>(g.d_plane,g.d_slice,kz0,active,
-            g.boxX,g.cfg.gridX,g.boxXY,g.sliceN,g.planeN);
+            g.boxX,g.cfg.gridX,g.boxXY,g.planeN);
         if (failCuda(cudaGetLastError(),"planeToSliceBatchKernel launch")) return -1;
     }
-    for (int c=0;c<3;++c) {
-        cufftDoubleComplex *ptr=reinterpret_cast<cufftDoubleComplex*>(g.d_slice+static_cast<size_t>(c)*g.sliceN);
-        if (failCufft(cufftExecZ2Z(g.planZ,ptr,ptr,CUFFT_INVERSE),"cufftExecZ2Z(slice Z inverse)")) return -1;
-    }
+    if (failCufft(cufftExecZ2Z(g.planZ,reinterpret_cast<cufftDoubleComplex*>(g.d_slice),
+                              reinterpret_cast<cufftDoubleComplex*>(g.d_slice),CUFFT_INVERSE),
+                  "cufftExecZ2Z(slice Z batched inverse)")) return -1;
     gatherSliceKernel<<<dipBlocks,threads>>>(d_arg,d_result,g.d_slice,g.d_material,g.d_position,g.d_cc,
-                                             g.cfg.ndip,g.boxX,g.boxY,g.sliceN,her!=0);
+                                             g.cfg.ndip,g.boxX,g.boxY,her!=0);
     if (failCuda(cudaGetLastError(),"gatherSliceKernel launch")) return -1;
     if (g.project_material>=0) {
         materialProjectionKernel<<<dipBlocks,threads>>>(d_result,g.d_material,g.cfg.ndip,g.project_material);
@@ -3253,6 +3838,744 @@ extern "C" int adda_cuda_iter_increm110_d_c_conj(const void *a_id,const void *b_
     iterIncrem110DCConjKernel<<<blocks,256>>>(a,b,c,c1,make_cuDoubleComplex(c2r,c2i),g.cfg.nrows);
     if (launchChecked("iterIncrem110DCConjKernel launch")) return -1;
     return iterNorm2(a,norm2,"cublasDznrm2(iterIncrem110D_C_Conj)");
+}
+
+/* Two-stage FP64 cross-section reduction, with C99 packed complex inputs. */
+extern "C" int adda_cuda_cross_sections_reduce(const void *pvec,const void *einc,
+                              const unsigned char *material,size_t ndip,
+                              const double *coeffs,size_t nmat,
+                              int mode,double *sum_out)
+{
+    g_error[0]='\0';
+    if(!pvec || !sum_out || ndip==0 || (mode!=0 && mode!=1 && mode!=2) ||
+       (mode==0 && (!coeffs || !material || nmat==0 || nmat>INT_MAX)) ||
+       (mode!=0 && !einc) ||
+       ndip>SIZE_MAX/(3*sizeof(cuDoubleComplex)) ||
+       ndip>(static_cast<size_t>(UINT_MAX)*256u)) {
+        setError("CUDA cross-section invalid mode, buffers, or vector length");return -1;
+    }
+    if(mode==0) {
+        if(nmat>SIZE_MAX/(3*sizeof(double))){
+            setError("CUDA cross-section material coefficients overflow");return -1;
+        }
+        for(size_t i=0;i<ndip;i++) {
+            if(material[i]>=nmat){
+                setError("CUDA cross-section contains invalid material index");return -1;
+            }
+        }
+    }
+    const size_t nblocks=(ndip+255)/256;
+    const size_t bytes=3*ndip*sizeof(cuDoubleComplex);
+    cuDoubleComplex *dp=nullptr,*de=nullptr;
+    unsigned char *dm=nullptr;
+    double *dc=nullptr,*dpartial=nullptr,*dresult=nullptr;
+    int status=0;
+    if(failCuda(cudaMalloc(reinterpret_cast<void**>(&dp),bytes),
+                "cross-section cudaMalloc(pvec)"))status=-1;
+    if(!status && mode!=0 &&
+       failCuda(cudaMalloc(reinterpret_cast<void**>(&de),bytes),
+                "cross-section cudaMalloc(Einc)"))status=-1;
+    if(!status && mode==0 &&
+       (failCuda(cudaMalloc(reinterpret_cast<void**>(&dm),ndip),
+                 "cross-section cudaMalloc(material)") ||
+        failCuda(cudaMalloc(reinterpret_cast<void**>(&dc),3*nmat*sizeof(double)),
+                 "cross-section cudaMalloc(coefficients)")))status=-1;
+    if(!status &&
+       (failCuda(cudaMalloc(reinterpret_cast<void**>(&dpartial),nblocks*sizeof(double)),
+                 "cross-section cudaMalloc(partials)") ||
+        failCuda(cudaMalloc(reinterpret_cast<void**>(&dresult),sizeof(double)),
+                 "cross-section cudaMalloc(result)")))status=-1;
+    if(!status && failCuda(cudaMemcpy(dp,pvec,bytes,cudaMemcpyHostToDevice),
+                           "cross-section upload pvec"))status=-1;
+    if(!status && mode!=0 &&
+       failCuda(cudaMemcpy(de,einc,bytes,cudaMemcpyHostToDevice),
+                "cross-section upload Einc"))status=-1;
+    if(!status && mode==0 &&
+       (failCuda(cudaMemcpy(dm,material,ndip,cudaMemcpyHostToDevice),
+                 "cross-section upload material") ||
+        failCuda(cudaMemcpy(dc,coeffs,3*nmat*sizeof(double),cudaMemcpyHostToDevice),
+                 "cross-section upload coefficients")))status=-1;
+    if(!status){
+        crossSectionPartialKernel<<<static_cast<unsigned int>(nblocks),256>>>(
+            dp,de,dm,dc,ndip,static_cast<int>(nmat),mode,dpartial);
+        if(launchChecked("cross-section partial reduction"))status=-1;
+    }
+    if(!status){
+        crossSectionFinishKernel<<<1,256>>>(dpartial,nblocks,dresult);
+        if(launchChecked("cross-section final reduction") ||
+           failCuda(cudaDeviceSynchronize(),"cross-section reduction synchronization"))
+            status=-1;
+    }
+    if(!status && failCuda(cudaMemcpy(sum_out,dresult,sizeof(double),
+                                    cudaMemcpyDeviceToHost),
+                           "cross-section download result"))status=-1;
+    if(dresult)cudaFree(dresult);
+    if(dpartial)cudaFree(dpartial);
+    if(dc)cudaFree(dc);
+    if(dm)cudaFree(dm);
+    if(de)cudaFree(de);
+    if(dp)cudaFree(dp);
+    return status;
+}
+
+/* C99-compatible GPU generation of nonlocal Gaussian interactions. */
+extern "C" int adda_cuda_green_nloc_spatial(size_t nx,size_t ny,size_t nz,
+                                   size_t bx,size_t by,size_t bz,
+                                   double dsX,double dsY,double dsZ,
+                                   double gridspace,double rp,int averaged,
+                                   void *spatial_green_out)
+{
+    g_error[0]='\0';
+    const double tol=1e-12*gridspace;
+    if(!spatial_green_out || nx<2 || ny<2 || nz<2 ||
+       (ny&1u) || (nz&1u) || bx==0 || by==0 || bz==0 ||
+       bx>nx/2 || by>ny/2 || bz>nz/2 ||
+       !std::isfinite(dsX) || !std::isfinite(dsY) ||
+       !std::isfinite(dsZ) || !std::isfinite(gridspace) ||
+       !std::isfinite(rp) || gridspace<=0 || rp<0 ||
+       dsX<=0 || dsY<=0 || dsZ<=0 ||
+       std::fabs(dsX-gridspace)>tol ||
+       std::fabs(dsY-gridspace)>tol ||
+       std::fabs(dsZ-gridspace)>tol ||
+       (averaged!=0 && averaged!=1)) {
+        setError("Nonlocal Green CUDA requires cubic voxels, even y/z grid, valid Rp and flags");
+        return -1;
+    }
+    size_t n=0,bytes=0;
+    if(!checkedMul(nx,ny/2,n) || !checkedMul(n,nz/2,n) ||
+       n>(static_cast<size_t>(UINT_MAX)*256u) ||
+       !checkedMul(n,6,n) ||
+       !checkedMul(n,sizeof(cuDoubleComplex),bytes)) {
+        setError("Nonlocal Green CUDA spatial buffer overflow");return -1;
+    }
+    cuDoubleComplex *d_spatial=nullptr;
+    if(failCuda(cudaMalloc(reinterpret_cast<void**>(&d_spatial),bytes),
+                "nonlocal Green cudaMalloc"))return -1;
+    int rc=0;
+    const size_t sites=n/6;
+    const unsigned int blocks=static_cast<unsigned int>((sites+255)/256);
+    greenNlocSpatialKernel<<<blocks,256>>>(d_spatial,nx,ny,nz,bx,by,bz,
+                                           dsX,dsY,dsZ,gridspace,rp,averaged);
+    if(launchChecked("nonlocal Green spatial kernel") ||
+       failCuda(cudaDeviceSynchronize(),"nonlocal Green spatial sync"))
+        rc=-1;
+    if(!rc && failCuda(cudaMemcpy(spatial_green_out,d_spatial,bytes,
+                                  cudaMemcpyDeviceToHost),
+                       "nonlocal Green spatial download"))
+        rc=-1;
+    cudaFree(d_spatial);
+    return rc;
+}
+
+/* Free-space point-dipole spatial interaction tensor, generated on GPU. */
+extern "C" int adda_cuda_green_point_spatial(size_t nx,size_t ny,size_t nz,
+                                    size_t bx,size_t by,size_t bz,
+                                    double dsX,double dsY,double dsZ,
+                                    double wave_num,void *spatial_green_out)
+{
+    g_error[0]='\0';
+    if(!spatial_green_out || nx<2 || ny<2 || nz<2 ||
+       (ny&1u) || (nz&1u) ||
+       bx==0 || by==0 || bz==0 ||
+       bx>nx/2 || by>ny/2 || bz>nz/2 ||
+       !std::isfinite(dsX) || !std::isfinite(dsY) ||
+       !std::isfinite(dsZ) || !std::isfinite(wave_num) ||
+       dsX<=0 || dsY<=0 || dsZ<=0 || wave_num<=0) {
+        setError("Green spatial point-dipole invalid dimensions or physical parameters");
+        return -1;
+    }
+    size_t n=0,bytes=0;
+    if(!checkedMul(nx,ny/2,n) || !checkedMul(n,nz/2,n) ||
+       n>(static_cast<size_t>(UINT_MAX)*256u) ||
+       !checkedMul(n,6,n) ||
+       !checkedMul(n,sizeof(cuDoubleComplex),bytes)) {
+        setError("Green spatial point-dipole count/bytes overflow");return -1;
+    }
+    cuDoubleComplex *d_spatial=nullptr;
+    if(failCuda(cudaMalloc(reinterpret_cast<void**>(&d_spatial),bytes),
+                "Green spatial cudaMalloc")) return -1;
+    int rc=0;
+    const size_t sites=n/6;
+    const unsigned int blocks=static_cast<unsigned int>((sites+255)/256);
+    greenPointSpatialKernel<<<blocks,256>>>(d_spatial,nx,ny,nz,bx,by,bz,
+                                            dsX,dsY,dsZ,wave_num);
+    if(launchChecked("Green spatial point-dipole kernel") ||
+       failCuda(cudaDeviceSynchronize(),"Green spatial point-dipole sync"))
+        rc=-1;
+    if(!rc && failCuda(cudaMemcpy(spatial_green_out,d_spatial,bytes,
+                                  cudaMemcpyDeviceToHost),"Green spatial download"))
+        rc=-1;
+    cudaFree(d_spatial);
+    return rc;
+}
+
+/* One-device-workspace Green FFT with full y/z parity restoration.
+ * The interaction tensor values themselves are computed by InterTerm_int()
+ * in C99 and uploaded without changing any physical prescription. */
+extern "C" int adda_cuda_green_fft_reduced(const void *spatial_green,
+                          size_t nx,size_t ny,size_t nz,void *spectral_green)
+{
+    g_error[0]='\0';
+    if(!spatial_green || !spectral_green || nx<2 || ny<2 || nz<2 ||
+       (ny&1u) || (nz&1u) ||
+       nx>static_cast<size_t>(INT_MAX) ||
+       ny>static_cast<size_t>(INT_MAX) ||
+       nz>static_cast<size_t>(INT_MAX)) {
+        setError("Green CUDA FFT needs even y/z dimensions and valid buffers");return -1;
+    }
+    size_t n=0,inputCount=0,outputCount=0,bytes=0;
+    if(!checkedMul(nx,ny,n) || !checkedMul(n,nz,n) ||
+       !checkedMul(nx,ny/2,inputCount) ||
+       !checkedMul(inputCount,nz/2,inputCount) ||
+       !checkedMul(6,inputCount,inputCount) ||
+       !checkedMul(nx,ny/2+1,outputCount) ||
+       !checkedMul(outputCount,nz/2+1,outputCount) ||
+       !checkedMul(6,outputCount,outputCount) ||
+       !checkedMul(inputCount,sizeof(cuDoubleComplex),bytes) ||
+       n>(static_cast<size_t>(UINT_MAX)*256u) ||
+       outputCount/6>(static_cast<size_t>(UINT_MAX)*256u)) {
+        setError("Green CUDA FFT buffer length or launch-grid overflow");return -1;
+    }
+    cuDoubleComplex *d_spatial=nullptr,*d_grid=nullptr,*d_spectral=nullptr;
+    cufftHandle plan=0;
+    int rc=0;
+    if(failCuda(cudaMalloc(reinterpret_cast<void**>(&d_spatial),bytes),
+                "Green cudaMalloc(spatial)") ||
+       failCuda(cudaMalloc(reinterpret_cast<void**>(&d_grid),n*sizeof(cuDoubleComplex)),
+                "Green cudaMalloc(full grid)") ||
+       failCuda(cudaMalloc(reinterpret_cast<void**>(&d_spectral),
+                           outputCount*sizeof(cuDoubleComplex)),
+                "Green cudaMalloc(spectral)"))rc=-1;
+    if(!rc && failCuda(cudaMemcpy(d_spatial,spatial_green,bytes,cudaMemcpyHostToDevice),
+                            "Green upload spatial tensor"))rc=-1;
+    if(!rc && failCufft(cufftPlan3d(&plan,static_cast<int>(nz),
+                                    static_cast<int>(ny),static_cast<int>(nx),
+                                    CUFFT_Z2Z),"Green cufftPlan3d"))rc=-1;
+    if(!rc){
+        const unsigned int blocks=static_cast<unsigned int>((n+255)/256);
+        const size_t outN=outputCount/6;
+        const unsigned int outBlocks=static_cast<unsigned int>((outN+255)/256);
+        for(int c=0;c<6;c++){
+            greenExpandKernel<<<blocks,256>>>(d_spatial,d_grid,nx,ny,nz,c);
+            if(launchChecked("Green spatial reflection kernel")){rc=-1;break;}
+            if(failCufft(cufftExecZ2Z(plan,reinterpret_cast<cufftDoubleComplex*>(d_grid),
+                                           reinterpret_cast<cufftDoubleComplex*>(d_grid),
+                                           CUFFT_FORWARD),"Green cuFFT forward")){rc=-1;break;}
+            greenExtractKernel<<<outBlocks,256>>>(d_grid,d_spectral,nx,ny,nz,c);
+            if(launchChecked("Green spectral extract kernel")){rc=-1;break;}
+        }
+    }
+    if(!rc && failCuda(cudaDeviceSynchronize(),"Green FFT synchronize"))rc=-1;
+    if(!rc && failCuda(cudaMemcpy(spectral_green,d_spectral,
+                                  outputCount*sizeof(cuDoubleComplex),
+                                  cudaMemcpyDeviceToHost),"Green spectral download"))rc=-1;
+    if(plan)cufftDestroy(plan);
+    if(d_spectral)cudaFree(d_spectral);
+    if(d_grid)cudaFree(d_grid);
+    if(d_spatial)cudaFree(d_spatial);
+    return rc;
+}
+
+/* Fused point-dipole interaction + six Green cuFFTs on resident GPU buffers.
+ * The generated spatial tensor never traverses PCIe; the returned spectrum
+ * retains exactly the reduced layout used by the original C99/FFTW code. */
+extern "C" int adda_cuda_green_point_fft_reduced(size_t nx,size_t ny,size_t nz,
+                          size_t bx,size_t by,size_t bz,
+                          double dsX,double dsY,double dsZ,
+                          double wave_num,void *spectral_green_out)
+{
+    g_error[0]='\0';
+    if(!spectral_green_out || nx<2 || ny<2 || nz<2 ||
+       (ny&1u) || (nz&1u) ||
+       nx>static_cast<size_t>(INT_MAX) ||
+       ny>static_cast<size_t>(INT_MAX) ||
+       nz>static_cast<size_t>(INT_MAX) ||
+       bx==0 || by==0 || bz==0 ||
+       bx>nx/2 || by>ny/2 || bz>nz/2 ||
+       !std::isfinite(dsX) || !std::isfinite(dsY) ||
+       !std::isfinite(dsZ) || !std::isfinite(wave_num) ||
+       dsX<=0 || dsY<=0 || dsZ<=0 || wave_num<=0) {
+        setError("Fused Green CUDA invalid dimensions or physical parameters");
+        return -1;
+    }
+    size_t fullSites=0,spatialSites=0,spectralSites=0;
+    size_t spatialCount=0,spectralCount=0;
+    size_t fullBytes=0,spatialBytes=0,spectralBytes=0;
+    if(!checkedMul(nx,ny,fullSites) ||
+       !checkedMul(fullSites,nz,fullSites) ||
+       !checkedMul(nx,ny/2,spatialSites) ||
+       !checkedMul(spatialSites,nz/2,spatialSites) ||
+       !checkedMul(nx,ny/2+1,spectralSites) ||
+       !checkedMul(spectralSites,nz/2+1,spectralSites) ||
+       !checkedMul(spatialSites,6,spatialCount) ||
+       !checkedMul(spectralSites,6,spectralCount) ||
+       !checkedMul(fullSites,sizeof(cuDoubleComplex),fullBytes) ||
+       !checkedMul(spatialCount,sizeof(cuDoubleComplex),spatialBytes) ||
+       !checkedMul(spectralCount,sizeof(cuDoubleComplex),spectralBytes) ||
+       fullSites>static_cast<size_t>(UINT_MAX)*256u ||
+       spatialSites>static_cast<size_t>(UINT_MAX)*256u ||
+       spectralSites>static_cast<size_t>(UINT_MAX)*256u) {
+        setError("Fused Green CUDA workspace or launch-grid overflow");
+        return -1;
+    }
+    cuDoubleComplex *d_spatial=nullptr,*d_grid=nullptr,*d_spectral=nullptr;
+    cufftHandle plan=0;
+    int rc=0;
+    if(failCuda(cudaMalloc(reinterpret_cast<void**>(&d_spatial),spatialBytes),
+                "fused Green cudaMalloc(spatial)") ||
+       failCuda(cudaMalloc(reinterpret_cast<void**>(&d_grid),fullBytes),
+                "fused Green cudaMalloc(FFT grid)") ||
+       failCuda(cudaMalloc(reinterpret_cast<void**>(&d_spectral),spectralBytes),
+                "fused Green cudaMalloc(spectrum)"))rc=-1;
+    if(!rc && failCufft(cufftPlan3d(&plan,static_cast<int>(nz),
+                                    static_cast<int>(ny),static_cast<int>(nx),
+                                    CUFFT_Z2Z),"fused Green cufftPlan3d"))rc=-1;
+    if(!rc){
+        const unsigned int spatialBlocks=
+            static_cast<unsigned int>((spatialSites+255u)/256u);
+        const unsigned int gridBlocks=
+            static_cast<unsigned int>((fullSites+255u)/256u);
+        const unsigned int extractBlocks=
+            static_cast<unsigned int>((spectralSites+255u)/256u);
+        greenPointSpatialKernel<<<spatialBlocks,256>>>(d_spatial,nx,ny,nz,
+                                                       bx,by,bz,dsX,dsY,dsZ,
+                                                       wave_num);
+        if(launchChecked("fused Green spatial point-dipole"))rc=-1;
+        for(int c=0;!rc && c<6;c++){
+            greenExpandKernel<<<gridBlocks,256>>>(d_spatial,d_grid,nx,ny,nz,c);
+            if(launchChecked("fused Green spatial reflection")){rc=-1;break;}
+            if(failCufft(cufftExecZ2Z(plan,
+                                      reinterpret_cast<cufftDoubleComplex*>(d_grid),
+                                      reinterpret_cast<cufftDoubleComplex*>(d_grid),
+                                      CUFFT_FORWARD),
+                         "fused Green cuFFT forward")){rc=-1;break;}
+            greenExtractKernel<<<extractBlocks,256>>>(d_grid,d_spectral,
+                                                      nx,ny,nz,c);
+            if(launchChecked("fused Green spectral extraction")){rc=-1;break;}
+        }
+    }
+    if(!rc && failCuda(cudaDeviceSynchronize(),
+                       "fused Green FFT synchronization"))rc=-1;
+    if(!rc && failCuda(cudaMemcpy(spectral_green_out,d_spectral,spectralBytes,
+                                  cudaMemcpyDeviceToHost),
+                       "fused Green spectral download"))rc=-1;
+    if(plan)cufftDestroy(plan);
+    if(d_spectral)cudaFree(d_spectral);
+    if(d_grid)cudaFree(d_grid);
+    if(d_spatial)cudaFree(d_spatial);
+    return rc;
+}
+
+/* NLOC/NLOC_AV all-device initialization; shares the tested FFT layout and
+ * math with the corresponding two-step nonlocal CUDA route. */
+extern "C" int adda_cuda_green_nloc_fft_reduced(size_t nx,size_t ny,size_t nz,
+                          size_t bx,size_t by,size_t bz,
+                          double dsX,double dsY,double dsZ,
+                          double gridspace,double rp,int averaged,void *spectral_green_out)
+{
+    g_error[0]='\0';
+    if(!spectral_green_out || nx<2 || ny<2 || nz<2 ||
+       (ny&1u) || (nz&1u) ||
+       nx>static_cast<size_t>(INT_MAX) ||
+       ny>static_cast<size_t>(INT_MAX) ||
+       nz>static_cast<size_t>(INT_MAX) ||
+       bx==0 || by==0 || bz==0 ||
+       bx>nx/2 || by>ny/2 || bz>nz/2 ||
+       !std::isfinite(dsX) || !std::isfinite(dsY) ||
+       !std::isfinite(dsZ) || !std::isfinite(gridspace) ||
+       dsX<=0 || dsY<=0 || dsZ<=0 || gridspace<=0 ||
+       !std::isfinite(rp) || rp<0 || (averaged!=0 && averaged!=1) ||
+       std::fabs(dsX-gridspace)>1e-12*gridspace ||
+       std::fabs(dsY-gridspace)>1e-12*gridspace ||
+       std::fabs(dsZ-gridspace)>1e-12*gridspace) {
+        setError("Fused nonlocal Green CUDA invalid dimensions or physical parameters");
+        return -1;
+    }
+    size_t fullSites=0,spatialSites=0,spectralSites=0;
+    size_t spatialCount=0,spectralCount=0;
+    size_t fullBytes=0,spatialBytes=0,spectralBytes=0;
+    if(!checkedMul(nx,ny,fullSites) ||
+       !checkedMul(fullSites,nz,fullSites) ||
+       !checkedMul(nx,ny/2,spatialSites) ||
+       !checkedMul(spatialSites,nz/2,spatialSites) ||
+       !checkedMul(nx,ny/2+1,spectralSites) ||
+       !checkedMul(spectralSites,nz/2+1,spectralSites) ||
+       !checkedMul(spatialSites,6,spatialCount) ||
+       !checkedMul(spectralSites,6,spectralCount) ||
+       !checkedMul(fullSites,sizeof(cuDoubleComplex),fullBytes) ||
+       !checkedMul(spatialCount,sizeof(cuDoubleComplex),spatialBytes) ||
+       !checkedMul(spectralCount,sizeof(cuDoubleComplex),spectralBytes) ||
+       fullSites>static_cast<size_t>(UINT_MAX)*256u ||
+       spatialSites>static_cast<size_t>(UINT_MAX)*256u ||
+       spectralSites>static_cast<size_t>(UINT_MAX)*256u) {
+        setError("Fused nonlocal Green CUDA workspace or launch-grid overflow");
+        return -1;
+    }
+    cuDoubleComplex *d_spatial=nullptr,*d_grid=nullptr,*d_spectral=nullptr;
+    cufftHandle plan=0;
+    int rc=0;
+    if(failCuda(cudaMalloc(reinterpret_cast<void**>(&d_spatial),spatialBytes),
+                "fused nonlocal Green cudaMalloc(spatial)") ||
+       failCuda(cudaMalloc(reinterpret_cast<void**>(&d_grid),fullBytes),
+                "fused nonlocal Green cudaMalloc(FFT grid)") ||
+       failCuda(cudaMalloc(reinterpret_cast<void**>(&d_spectral),spectralBytes),
+                "fused nonlocal Green cudaMalloc(spectrum)"))rc=-1;
+    if(!rc && failCufft(cufftPlan3d(&plan,static_cast<int>(nz),
+                                    static_cast<int>(ny),static_cast<int>(nx),
+                                    CUFFT_Z2Z),"fused nonlocal Green cufftPlan3d"))rc=-1;
+    if(!rc){
+        const unsigned int spatialBlocks=
+            static_cast<unsigned int>((spatialSites+255u)/256u);
+        const unsigned int gridBlocks=
+            static_cast<unsigned int>((fullSites+255u)/256u);
+        const unsigned int extractBlocks=
+            static_cast<unsigned int>((spectralSites+255u)/256u);
+        greenNlocSpatialKernel<<<spatialBlocks,256>>>(d_spatial,nx,ny,nz,
+                                                       bx,by,bz,dsX,dsY,dsZ,
+                                                       gridspace,rp,averaged);
+        if(launchChecked("fused nonlocal Green spatial"))rc=-1;
+        for(int c=0;!rc && c<6;c++){
+            greenExpandKernel<<<gridBlocks,256>>>(d_spatial,d_grid,nx,ny,nz,c);
+            if(launchChecked("fused nonlocal Green spatial reflection")){rc=-1;break;}
+            if(failCufft(cufftExecZ2Z(plan,
+                                      reinterpret_cast<cufftDoubleComplex*>(d_grid),
+                                      reinterpret_cast<cufftDoubleComplex*>(d_grid),
+                                      CUFFT_FORWARD),
+                         "fused nonlocal Green cuFFT forward")){rc=-1;break;}
+            greenExtractKernel<<<extractBlocks,256>>>(d_grid,d_spectral,
+                                                      nx,ny,nz,c);
+            if(launchChecked("fused nonlocal Green spectral extraction")){rc=-1;break;}
+        }
+    }
+    if(!rc && failCuda(cudaDeviceSynchronize(),
+                       "fused nonlocal Green FFT synchronization"))rc=-1;
+    if(!rc && failCuda(cudaMemcpy(spectral_green_out,d_spectral,spectralBytes,
+                                  cudaMemcpyDeviceToHost),
+                       "fused nonlocal Green spectral download"))rc=-1;
+    if(plan)cufftDestroy(plan);
+    if(d_spectral)cudaFree(d_spectral);
+    if(d_grid)cudaFree(d_grid);
+    if(d_spatial)cudaFree(d_spatial);
+    return rc;
+}
+
+/* Standard non-surface plane-wave illumination via a CUDA kernel.
+ * The caller's C99 complex storage is passed as packed opaque bytes. */
+extern "C" int adda_cuda_incident_plane_wave(const double *coords_xyz,size_t ndip,
+                               const double *center,const double *prop,
+                               const double *pol,double wave_num,void *out_xyz_complex)
+{
+    g_error[0]='\0';
+    if(!g.initialized){setError("CUDA illumination requires initialized MatVec");return -1;}
+    if(!coords_xyz || !center || !prop || !pol || !out_xyz_complex || !ndip ||
+       ndip>SIZE_MAX/(3*sizeof(double)) ||
+       ndip>SIZE_MAX/(3*sizeof(cuDoubleComplex)) ||
+       ndip>(static_cast<size_t>(UINT_MAX)*256u)){
+        setError("CUDA illumination invalid input or vector size");return -1;
+    }
+    if(!std::isfinite(wave_num)){setError("CUDA illumination wave number is non-finite");return -1;}
+    for(int c=0;c<3;c++){
+        if(!std::isfinite(center[c]) || !std::isfinite(prop[c]) ||
+           !std::isfinite(pol[c])){
+            setError("CUDA illumination expects finite center/direction/polarization");return -1;
+        }
+    }
+    double *d_coords=nullptr;
+    cuDoubleComplex *d_out=nullptr;
+    int status=0;
+    if(failCuda(cudaMalloc(reinterpret_cast<void**>(&d_coords),3*ndip*sizeof(double)),
+                "cudaMalloc(illumination coordinates)") ||
+       failCuda(cudaMalloc(reinterpret_cast<void**>(&d_out),3*ndip*sizeof(cuDoubleComplex)),
+                "cudaMalloc(illumination output)"))status=-1;
+    if(!status && failCuda(cudaMemcpy(d_coords,coords_xyz,3*ndip*sizeof(double),
+                                     cudaMemcpyHostToDevice),
+                           "cudaMemcpy(illumination coordinates)"))status=-1;
+    if(!status){
+        const unsigned int blocks=static_cast<unsigned int>((ndip+255)/256);
+        incidentPlaneKernel<<<blocks,256>>>(d_coords,ndip,
+                                            center[0],center[1],center[2],
+                                            prop[0],prop[1],prop[2],
+                                            pol[0],pol[1],pol[2],wave_num,d_out);
+        if(launchChecked("incident plane-wave kernel") ||
+           failCuda(cudaDeviceSynchronize(),"incident plane-wave sync"))status=-1;
+    }
+    if(!status && failCuda(cudaMemcpy(out_xyz_complex,d_out,
+                                     3*ndip*sizeof(cuDoubleComplex),cudaMemcpyDeviceToHost),
+                           "cudaMemcpy(illumination output)"))status=-1;
+    if(d_out) cudaFree(d_out);
+    if(d_coords) cudaFree(d_coords);
+    return status;
+}
+
+/* Two-stage CUDA far-field summation. Persistent pvec/position are snapshots:
+ * they remain valid even after the caller changes its host arrays. */
+extern "C" int adda_cuda_farfield_begin(const void *pvec,const unsigned short *position,size_t ndip)
+{
+    g_error[0]='\0';
+    if (!g.initialized) { setError("farfield begin requires an initialized CUDA MatVec backend"); return -1; }
+    if (pvec==nullptr || position==nullptr || ndip==0) {
+        setError("farfield begin requires non-null pvec/position and ndip>0"); return -1;
+    }
+    if (ndip>SIZE_MAX/(3*sizeof(cuDoubleComplex))) {
+        setError("farfield begin dipole buffer byte count overflows size_t"); return -1;
+    }
+    farfieldReleaseNoFail();
+    ff.ndip=ndip;
+    size_t groupCount=1+(ndip-1)/FARFIELD_THREADS;
+    if (groupCount>FARFIELD_MAX_GROUPS) groupCount=FARFIELD_MAX_GROUPS;
+    ff.groups=static_cast<unsigned int>(groupCount);
+#define FF_ALLOC(ptr,count,type,label) \
+    do { if (failCuda(cudaMalloc(reinterpret_cast<void**>(&(ptr)),(count)*sizeof(type)),label)) { farfieldReleaseNoFail(); return -1; } } while(0)
+    FF_ALLOC(ff.d_pvec,3*ndip,cuDoubleComplex,"farfield cudaMalloc(pvec)");
+    FF_ALLOC(ff.d_position,3*ndip,unsigned short,"farfield cudaMalloc(position)");
+    FF_ALLOC(ff.d_directions,3*FARFIELD_ANGLES_PER_TILE,double,"farfield cudaMalloc(directions)");
+    FF_ALLOC(ff.d_partials,3*FARFIELD_ANGLES_PER_TILE*FARFIELD_MAX_GROUPS,
+             cuDoubleComplex,"farfield cudaMalloc(partial sums)");
+    FF_ALLOC(ff.d_output,3*FARFIELD_ANGLES_PER_TILE,cuDoubleComplex,
+             "farfield cudaMalloc(output tile)");
+#undef FF_ALLOC
+    if (failCuda(cudaMemcpy(ff.d_pvec,pvec,3*ndip*sizeof(cuDoubleComplex),
+                            cudaMemcpyHostToDevice),"farfield upload(pvec)") ||
+        failCuda(cudaMemcpy(ff.d_position,position,3*ndip*sizeof(unsigned short),
+                            cudaMemcpyHostToDevice),"farfield upload(position)")) {
+        farfieldReleaseNoFail(); return -1;
+    }
+    ff.initialized=true;
+    updateExplicitPeak();
+    return 0;
+}
+
+extern "C" int adda_cuda_farfield_eval(const double *directions_xyz,size_t count,
+                            const double *kd_xyz,const double *origin_xyz,
+                            double wave_num,int igt_so,void *out_xyz_complex)
+{
+    g_error[0]='\0';
+    if (!ff.initialized) { setError("farfield eval called before successful begin"); return -1; }
+    if (kd_xyz==nullptr || origin_xyz==nullptr ||
+        (count && (directions_xyz==nullptr || out_xyz_complex==nullptr))) {
+        setError("farfield eval received null parameters"); return -1;
+    }
+    if (!std::isfinite(wave_num) || !std::isfinite(kd_xyz[0]) ||
+        !std::isfinite(kd_xyz[1]) || !std::isfinite(kd_xyz[2]) ||
+        !std::isfinite(origin_xyz[0]) || !std::isfinite(origin_xyz[1]) ||
+        !std::isfinite(origin_xyz[2])) {
+        setError("farfield eval requires finite wave number, kd and origin"); return -1;
+    }
+    if (count>SIZE_MAX/(3*sizeof(cuDoubleComplex))) {
+        setError("farfield eval output buffer byte count overflows size_t"); return -1;
+    }
+    /* The temporary GPU allocation is independent of count, with 32 angles
+     * and at most 256 dipole groups at any instant. */
+    for (size_t offset=0;offset<count;) {
+        const size_t available=count-offset;
+        const size_t batch=available<FARFIELD_ANGLES_PER_TILE ?
+                           available : FARFIELD_ANGLES_PER_TILE;
+        for (size_t j=0;j<3*batch;j++) {
+            if (!std::isfinite(directions_xyz[3*offset+j])) {
+                setError("farfield eval requires finite direction components"); return -1;
+            }
+        }
+        if (failCuda(cudaMemcpy(ff.d_directions,directions_xyz+3*offset,
+                                3*batch*sizeof(double),cudaMemcpyHostToDevice),
+                     "farfield upload(directions tile)")) return -1;
+        farfieldPartialsKernel<<<dim3(ff.groups,static_cast<unsigned int>(batch)),
+                                 FARFIELD_THREADS>>>(ff.d_pvec,ff.d_position,ff.ndip,
+                                    ff.d_directions,
+                                    static_cast<AddaCudaReal>(kd_xyz[0]),
+                                    static_cast<AddaCudaReal>(kd_xyz[1]),
+                                    static_cast<AddaCudaReal>(kd_xyz[2]),ff.d_partials);
+        if (launchChecked("farfield phase-1 launch")) return -1;
+        farfieldFinishKernel<<<static_cast<unsigned int>(batch),FARFIELD_THREADS>>>(
+                                    ff.d_partials,ff.groups,ff.d_directions,
+                                    static_cast<AddaCudaReal>(kd_xyz[0]),
+                                    static_cast<AddaCudaReal>(kd_xyz[1]),
+                                    static_cast<AddaCudaReal>(kd_xyz[2]),
+                                    static_cast<AddaCudaReal>(origin_xyz[0]),
+                                    static_cast<AddaCudaReal>(origin_xyz[1]),
+                                    static_cast<AddaCudaReal>(origin_xyz[2]),
+                                    static_cast<AddaCudaReal>(wave_num),igt_so,ff.d_output);
+        if (launchChecked("farfield phase-2 launch")) return -1;
+
+        if (failCuda(cudaDeviceSynchronize(),"farfield CUDA reduction synchronization")) return -1;
+        unsigned char *dst=static_cast<unsigned char*>(out_xyz_complex)+
+                           (3*offset)*sizeof(cuDoubleComplex);
+        if (failCuda(cudaMemcpy(dst,ff.d_output,3*batch*sizeof(cuDoubleComplex),
+                                cudaMemcpyDeviceToHost),"farfield download(output tile)")) return -1;
+        offset+=batch;
+    }
+    return 0;
+}
+
+extern "C" void adda_cuda_farfield_end(void)
+{
+    g_error[0]='\0';
+    farfieldReleaseNoFail();
+}
+
+
+/* Exact O(N^2) Frp_mat GPU backend. This C ABI is shared unchanged by the
+ * split kernels DLL and the monolithic NVCC backend, including ADDA_SINGLE.
+ * Only the numerical input vectors use the selected float/double precision;
+ * physical coordinates, per-voxel forces and both reductions are FP64. */
+extern "C" int adda_cuda_radiation_force(const void *pvec,const void *einc,
+                                         const double *coords_xyz,size_t ndip,
+                                         double wave_num,const double *prop_xyz,
+                                         double *frp_xyz,double finc_tot_xyz[3],
+                                         double fsca_tot_xyz[3])
+{
+    g_error[0]='\0';
+    if(!finc_tot_xyz || !fsca_tot_xyz || !prop_xyz ||
+       (ndip && (!pvec || !einc || !coords_xyz))){
+        setError("CUDA radiation force received null required input/output");return -1;
+    }
+    if(!std::isfinite(wave_num) || !std::isfinite(prop_xyz[0]) ||
+       !std::isfinite(prop_xyz[1]) || !std::isfinite(prop_xyz[2])){
+        setError("CUDA radiation force wave number/direction must be finite");return -1;
+    }
+    if(ndip>static_cast<size_t>(INT_MAX) ||
+       ndip>SIZE_MAX/(6*sizeof(double)) ||
+       ndip>SIZE_MAX/(3*sizeof(cuDoubleComplex))){
+        setError("CUDA radiation force size overflow or too many dipole blocks");return -1;
+    }
+    if(ndip==0){
+        for(int c=0;c<3;c++)finc_tot_xyz[c]=fsca_tot_xyz[c]=0.0;
+        return 0;
+    }
+    const size_t complex_bytes=3*ndip*sizeof(cuDoubleComplex);
+    const size_t coord_bytes=3*ndip*sizeof(double);
+    const size_t partial_bytes=6*ndip*sizeof(double);
+    cuDoubleComplex *dp=nullptr,*de=nullptr;
+    double *dc=nullptr,*dper=nullptr,*dfrp=nullptr,*dtot=nullptr;
+    int status=0;
+    if(failCuda(cudaMalloc(reinterpret_cast<void**>(&dp),complex_bytes),
+                "radiation force cudaMalloc(pvec)") ||
+       failCuda(cudaMalloc(reinterpret_cast<void**>(&de),complex_bytes),
+                "radiation force cudaMalloc(Einc)") ||
+       failCuda(cudaMalloc(reinterpret_cast<void**>(&dc),coord_bytes),
+                "radiation force cudaMalloc(coordinates)") ||
+       failCuda(cudaMalloc(reinterpret_cast<void**>(&dper),partial_bytes),
+                "radiation force cudaMalloc(Finc/Fsca per dipole)") ||
+       failCuda(cudaMalloc(reinterpret_cast<void**>(&dtot),6*sizeof(double)),
+                "radiation force cudaMalloc(total force)"))status=-1;
+    if(!status && frp_xyz &&
+       failCuda(cudaMalloc(reinterpret_cast<void**>(&dfrp),coord_bytes),
+                "radiation force cudaMalloc(force per dipole)"))status=-1;
+    if(!status &&
+       (failCuda(cudaMemcpy(dp,pvec,complex_bytes,cudaMemcpyHostToDevice),
+                 "radiation force upload(pvec)") ||
+        failCuda(cudaMemcpy(de,einc,complex_bytes,cudaMemcpyHostToDevice),
+                 "radiation force upload(Einc)") ||
+        failCuda(cudaMemcpy(dc,coords_xyz,coord_bytes,cudaMemcpyHostToDevice),
+                 "radiation force upload(coordinates)")))status=-1;
+    if(!status){
+        radiationForcePairsKernel<<<static_cast<unsigned int>(ndip),256>>>(
+            dp,de,dc,ndip,wave_num,prop_xyz[0],prop_xyz[1],prop_xyz[2],dper,dfrp);
+        if(launchChecked("radiation force pairwise GPU kernel"))status=-1;
+    }
+    if(!status){
+        radiationForceFinishKernel<<<1,256>>>(dper,ndip,dtot);
+        if(launchChecked("radiation force final GPU reduction") ||
+           failCuda(cudaDeviceSynchronize(),"radiation force CUDA synchronization"))status=-1;
+    }
+    double totals[6]={0.0,0.0,0.0,0.0,0.0,0.0};
+    if(!status &&
+       failCuda(cudaMemcpy(totals,dtot,6*sizeof(double),cudaMemcpyDeviceToHost),
+                "radiation force download(Finc/Fsca totals)"))status=-1;
+    if(!status && frp_xyz &&
+       failCuda(cudaMemcpy(frp_xyz,dfrp,coord_bytes,cudaMemcpyDeviceToHost),
+                "radiation force download(Frp)"))status=-1;
+    if(!status){
+        for(int c=0;c<3;c++){
+            finc_tot_xyz[c]=totals[c];
+            fsca_tot_xyz[c]=totals[3+c];
+        }
+    }
+    if(dtot)cudaFree(dtot);
+    if(dfrp)cudaFree(dfrp);
+    if(dper)cudaFree(dper);
+    if(dc)cudaFree(dc);
+    if(de)cudaFree(de);
+    if(dp)cudaFree(dp);
+    return status;
+}
+
+/* Optional Gaussian beam illumination (L-minus, Davis-3, Barton-5).
+ * Matches GenerateB.c:514-578, computing every complex intermediate in FP64.
+ * No requirement to initialize MatVec: all allocations are call-local. */
+extern "C" int adda_cuda_incident_gaussian_beam(
+    const double *coords_xyz,size_t ndip,const double *beam_center_xyz,
+    const double *prop_xyz,const double *ex_xyz,const double *ey_xyz,
+    double wave_num,double scale_x,double scale_z,double s,int model,
+    void *out_xyz_complex)
+{
+    g_error[0]='\0';
+    if(model!=1 && model!=3 && model!=5){
+        setError("CUDA Gaussian beam requires model=1 (L-), 3 (Davis3), or 5 (Barton5)");
+        return -1;
+    }
+    if(!beam_center_xyz || !prop_xyz || !ex_xyz || !ey_xyz ||
+       (ndip && (!coords_xyz || !out_xyz_complex))){
+        setError("CUDA Gaussian beam received null required input/output");
+        return -1;
+    }
+    if(!std::isfinite(wave_num) || !std::isfinite(scale_x) ||
+       !std::isfinite(scale_z) || !std::isfinite(s) || scale_z==0.0){
+        setError("CUDA Gaussian beam requires finite parameters and nonzero scale_z");
+        return -1;
+    }
+    for(int c=0;c<3;c++){
+        if(!std::isfinite(beam_center_xyz[c]) || !std::isfinite(prop_xyz[c]) ||
+           !std::isfinite(ex_xyz[c]) || !std::isfinite(ey_xyz[c])){
+            setError("CUDA Gaussian beam requires finite beam vectors");
+            return -1;
+        }
+    }
+    if(ndip>SIZE_MAX/(3*sizeof(double)) ||
+       ndip>SIZE_MAX/(3*sizeof(cuDoubleComplex)) ||
+       ndip>static_cast<size_t>(INT_MAX)*256u){
+        setError("CUDA Gaussian beam coordinate/output size or launch grid overflow");
+        return -1;
+    }
+    if(ndip==0)return 0;
+    const size_t coord_bytes=3*ndip*sizeof(double);
+    const size_t output_bytes=3*ndip*sizeof(cuDoubleComplex);
+    /* Parameter packing is internal to this CUDA entry point; the frontend
+     * sees only the exact C99 ABI with individual double-array arguments. */
+    double params[16]={
+        beam_center_xyz[0],beam_center_xyz[1],beam_center_xyz[2],
+        prop_xyz[0],prop_xyz[1],prop_xyz[2],
+        ex_xyz[0],ex_xyz[1],ex_xyz[2],
+        ey_xyz[0],ey_xyz[1],ey_xyz[2],
+        wave_num,scale_x,scale_z,s
+    };
+    double *d_coords=nullptr,*d_params=nullptr;
+    cuDoubleComplex *d_out=nullptr;
+    int status=0;
+    if(failCuda(cudaMalloc(reinterpret_cast<void**>(&d_coords),coord_bytes),
+                "cudaMalloc(Gaussian illumination coordinates)") ||
+       failCuda(cudaMalloc(reinterpret_cast<void**>(&d_params),sizeof(params)),
+                "cudaMalloc(Gaussian illumination parameters)") ||
+       failCuda(cudaMalloc(reinterpret_cast<void**>(&d_out),output_bytes),
+                "cudaMalloc(Gaussian illumination output)"))status=-1;
+    if(!status &&
+       (failCuda(cudaMemcpy(d_coords,coords_xyz,coord_bytes,cudaMemcpyHostToDevice),
+                 "cudaMemcpy(Gaussian illumination coordinates H2D)") ||
+        failCuda(cudaMemcpy(d_params,params,sizeof(params),cudaMemcpyHostToDevice),
+                 "cudaMemcpy(Gaussian illumination parameters H2D)")))status=-1;
+    if(!status){
+        const unsigned int blocks=static_cast<unsigned int>(1+(ndip-1)/256);
+        incidentGaussianKernel<<<blocks,256>>>(d_coords,ndip,d_params,model,d_out);
+        if(launchChecked("Gaussian illumination kernel launch") ||
+           failCuda(cudaDeviceSynchronize(),"Gaussian illumination kernel synchronize"))
+            status=-1;
+    }
+    if(!status && failCuda(cudaMemcpy(out_xyz_complex,d_out,output_bytes,
+                                      cudaMemcpyDeviceToHost),
+                           "cudaMemcpy(Gaussian illumination output D2H)"))status=-1;
+    if(d_out)cudaFree(d_out);
+    if(d_params)cudaFree(d_params);
+    if(d_coords)cudaFree(d_coords);
+    return status;
 }
 
 extern "C" void adda_cuda_matvec_free(void)

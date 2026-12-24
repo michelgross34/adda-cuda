@@ -1,4 +1,16 @@
 EXPORTS
+    adda_cuda_farfield_begin
+    adda_cuda_farfield_eval
+    adda_cuda_farfield_end
+    adda_cuda_incident_plane_wave
+    adda_cuda_incident_gaussian_beam
+    adda_cuda_green_fft_reduced
+    adda_cuda_green_point_spatial
+    adda_cuda_green_nloc_spatial
+    adda_cuda_green_nloc_fft_reduced
+    adda_cuda_green_point_fft_reduced
+    adda_cuda_cross_sections_reduce
+    adda_cuda_radiation_force
     adda_cuda_backend_real_bytes
     adda_cuda_matvec_init
     adda_cuda_matvec_init_slice

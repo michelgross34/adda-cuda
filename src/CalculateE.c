@@ -436,10 +436,10 @@ static void CalcEplaneYZ(const enum incpol which,const enum Eftype type)
 	double incPol[3],incPolper[3],incPolpar[3];
 	// where to store calculated field for one plane (actually points to different other arrays)
 	doublecomplex *Eplane;
-	int i;
-	doublecomplex ebuff[3]; // small vector to hold E fields
-	double robserver[3];    // small vector for observer in E calculation
-	double epar[3];         // unit vector in direction of Epar
+	int i,b,nqueued;
+	doublecomplex ebuff[FIELD_BATCH_SIZE][3];
+	double robserver[FIELD_BATCH_SIZE][3];
+	double epar[FIELD_BATCH_SIZE][3]; // unit vectors in direction of Epar
 	double theta;           // scattering angle
 	double co,si;           // temporary, cos and sin of some angle
 	double alph;
@@ -491,17 +491,22 @@ static void CalcEplaneYZ(const enum incpol which,const enum Eftype type)
 				else Eplane=EyzplX; // choice==INCPOL_X
 			}
 
-			for (i=0;i<nTheta;i++) {
-				theta = i * dtheta_rad;
-				co=cos(theta);
-				si=sin(theta);
-				LinComb(prop,incPolpar,co,si,robserver); // robserver = co*prop + si*incPolpar;
-				CalcField(ebuff,robserver);
-				// convert to (l,r) frame
-				Eplane[2*i]=crDotProd(ebuff,incPolper); // Eper[i]=Esca.incPolper
-				LinComb(prop,incPolpar,-si,co,epar);    // epar=-si*prop+co*incPolpar
-				Eplane[2*i+1]=crDotProd(ebuff,epar);    // Epar[i]=Esca.epar
-			} //  end for i
+			for (i=0;i<nTheta;) {
+				nqueued=MIN(FIELD_BATCH_SIZE,nTheta-i);
+				for (b=0;b<nqueued;b++) {
+					theta = (i+b) * dtheta_rad;
+					co=cos(theta);
+					si=sin(theta);
+					LinComb(prop,incPolpar,co,si,robserver[b]);
+					LinComb(prop,incPolpar,-si,co,epar[b]);
+				}
+				CalcFieldBatch(&ebuff[0][0],&robserver[0][0],nqueued);
+				for (b=0;b<nqueued;b++) {
+					Eplane[2*(i+b)]=crDotProd(ebuff[b],incPolper);
+					Eplane[2*(i+b)+1]=crDotProd(ebuff[b],epar[b]);
+				}
+				i+=nqueued;
+			}
 
 			// Accumulate Eplane to root and sum
 			D("Accumulating Eplane started");
@@ -524,10 +529,10 @@ static void CalcScatPlane(const enum incpol which,const enum Eftype type)
 	double tmp3[3],incPolper[3],incPolpar[3];
 	// where to store calculated field for one plane (actually points to different other arrays)
 	doublecomplex *Eplane;
-	int i;
-	doublecomplex ebuff[3]; // small vector to hold E fields
-	double robserver[3];    // small vector for observer in E calculation
-	double epar[3];         // unit vector in direction of Epar (for scattered field)
+	int i,b,nqueued;
+	doublecomplex ebuff[FIELD_BATCH_SIZE][3];
+	double robserver[FIELD_BATCH_SIZE][3];
+	double epar[FIELD_BATCH_SIZE][3]; // unit vectors in direction of Epar (for scattered field)
 	double theta;           // scattering angle
 	double co,si;           // temporary, cos and sin of some angle
 	double unitSP[3];       // unit vector (perpendicular to ezLab), which determines the scattering plane
@@ -597,17 +602,22 @@ static void CalcScatPlane(const enum incpol which,const enum Eftype type)
 				else Eplane=EplaneX; // choice==INCPOL_X
 			}
 
-			for (i=0;i<nTheta;i++) {
-				theta = i * dtheta_rad;
-				co=cos(theta);
-				si=sin(theta);
-				LinComb(ezLab,unitSP,co,si,robserver); // robserver = co*ezLab + si*unitSP;
-				CalcField(ebuff,robserver);
-				// convert to (l,r) frame
-				Eplane[2*i]=crDotProd(ebuff,incPolper); // Eper[i]=Esca.incPolper
-				LinComb(ezLab,unitSP,-si,co,epar);        // epar=-si*ezLab+co*unitSP
-				Eplane[2*i+1]=crDotProd(ebuff,epar);    // Epar[i]=Esca.epar
-			} //  end for i
+			for (i=0;i<nTheta;) {
+				nqueued=MIN(FIELD_BATCH_SIZE,nTheta-i);
+				for (b=0;b<nqueued;b++) {
+					theta = (i+b) * dtheta_rad;
+					co=cos(theta);
+					si=sin(theta);
+					LinComb(ezLab,unitSP,co,si,robserver[b]);
+					LinComb(ezLab,unitSP,-si,co,epar[b]);
+				}
+				CalcFieldBatch(&ebuff[0][0],&robserver[0][0],nqueued);
+				for (b=0;b<nqueued;b++) {
+					Eplane[2*(i+b)]=crDotProd(ebuff[b],incPolper);
+					Eplane[2*(i+b)+1]=crDotProd(ebuff[b],epar[b]);
+				}
+				i+=nqueued;
+			}
 
 			// Accumulate Eplane to root and sum
 			D("Accumulating Eplane started");
@@ -874,6 +884,9 @@ int CalculateE(const enum incpol which,const enum Eftype type)
 	// return if checkpoint (normal) occurred
 	if (exit_status==CHP_EXIT) return CHP_EXIT;
 
+	/* CUDA uploads solved pvec once for this incident polarization. The angular
+	 * batches reuse that buffer; all integrations and file output stay on CPU. */
+	if (yzplane || scat_plane || all_dir || scat_grid) CalcFieldBegin();
 	if (yzplane) CalcEplaneYZ(which,type);     // generally plane of incPolY and prop
 	if (scat_plane) CalcScatPlane(which,type); // the scattering plane through ez,prop,incPolX - xz by default
 	// Calculate the scattered field for the whole solid-angle
@@ -885,6 +898,7 @@ int CalculateE(const enum incpol which,const enum Eftype type)
 	// saves internal fields and/or dipole (voxel) polarizations to text file
 	if (store_int_field) StoreIntFields(which);
 	if (store_dip_pol) StoreFields(which,pvec,NULL,F_DIPPOL,F_DIPPOL_TMP,"P","Dipole polarizations");
+	CalcFieldEnd();
 	return 0;
 }
 

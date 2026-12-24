@@ -24,6 +24,9 @@
 #include "Romberg.h"
 #include "timing.h"
 #include "vars.h"
+#if defined(ADDA_CUDA) && !defined(SPARSE) && !defined(PARALLEL)
+#include "cudamatvec_backend.h" // C ABI of the CUDA far-field backend
+#endif
 // system headers
 #include <limits.h>
 #include <math.h>
@@ -63,6 +66,85 @@ bool full_al_range; // whether full range of alpha angle is used
 // LOCAL VARIABLES
 
 static double exLab[3],eyLab[3]; // basis vectors of laboratory RF transformed into the RF of particle
+
+#if defined(ADDA_CUDA) && !defined(SPARSE) && !defined(PARALLEL)
+/* The CUDA backend exports a C ABI and receives interleaved real/imaginary
+ * complexes in the precision selected by ADDA_SINGLE. */
+static bool cuda_farfield_active=false;
+
+static bool TryCudaCrossSections(const int mode,const double *coeffs,double *sum)
+/* Reduce only free-space cross sections when explicitly requested. The CUDA
+ * ABI accepts the existing packed C99 complex vectors in either precision;
+ * the physical coefficients and all cross-section normalizations stay in C99.
+ */
+{
+	const char *enabled=getenv("ADDA_CUDA_CROSSSECTIONS");
+#ifdef ADDA_SINGLE
+	const size_t real_bytes=sizeof(float);
+#else
+	const size_t real_bytes=sizeof(double);
+#endif
+	if (surface || enabled==NULL || strcmp(enabled,"1")!=0) return false;
+	if (sizeof(doublecomplex)!=2*real_bytes || adda_cuda_backend_real_bytes()!=(int)real_bytes)
+		LogError(ONE_POS,"CUDA cross-section complex precision/ABI mismatch");
+	if (local_nvoid_Ndip>SIZE_MAX/(3*sizeof(doublecomplex)))
+		LogError(ONE_POS,"CUDA cross-section dipole buffer size overflow");
+	if (mode==0 && (Nmat<=0 || Nmat>MAX_NMAT || (size_t)Nmat>SIZE_MAX/(3*sizeof(double))))
+		LogError(ONE_POS,"CUDA cross-section coefficient buffer size overflow");
+	if (adda_cuda_cross_sections_reduce(pvec,mode==0 ? NULL : Einc,
+	                                  mode==0 ? material : NULL,local_nvoid_Ndip,
+	                                  coeffs,mode==0 ? (size_t)Nmat : 0,mode,sum)!=0)
+		LogError(ONE_POS,"CUDA cross-section reduction failed (mode %d): %s",
+		         mode,adda_cuda_matvec_last_error());
+	if (IFROOT) PrintBoth(logfile,"Cross-section backend: CUDA reduction (mode %d).\n",mode);
+	return true;
+}
+#endif
+
+void CalcFieldBegin(void)
+/* Called after the iterative solve has synchronized its final polarizations to the host.
+ * CUDA uploads pvec once per incident polarization, then reuses it for every angle batch. */
+{
+#if defined(ADDA_CUDA) && !defined(SPARSE) && !defined(PARALLEL)
+	const char *enabled=getenv("ADDA_CUDA_FARFIELD");
+	if (cuda_farfield_active) LogError(ONE_POS,"CUDA far-field context is already active");
+	if (surface) {
+		if (IFROOT) PrintBoth(logfile,"Far-field backend: CPU (surface mode is not supported by CUDA batching).\n");
+	}
+	else if (enabled!=NULL && strcmp(enabled,"0")==0) {
+		if (IFROOT) PrintBoth(logfile,"Far-field backend: CPU (ADDA_CUDA_FARFIELD=0).\n");
+	}
+	else {
+		/* In C99 a complex number is represented by adjacent real and imaginary
+		 * components. Confirm the ABI assumption for both float and double. */
+#ifdef ADDA_SINGLE
+		if (sizeof(doublecomplex)!=2*sizeof(float))
+#else
+		if (sizeof(doublecomplex)!=2*sizeof(double))
+#endif
+			LogError(ONE_POS,"Unsupported C99 complex representation for CUDA far-field");
+		if (local_nvoid_Ndip>SIZE_MAX/(3*sizeof(doublecomplex)) ||
+			local_nvoid_Ndip>SIZE_MAX/(3*sizeof(unsigned short)))
+			LogError(ONE_POS,"CUDA far-field dipole buffer size overflow");
+		if (adda_cuda_farfield_begin(pvec,position,local_nvoid_Ndip)!=0)
+			LogError(ONE_POS,"CUDA far-field polarization upload failed: %s",adda_cuda_matvec_last_error());
+		cuda_farfield_active=true;
+		if (IFROOT) PrintBoth(logfile,"Far-field backend: CUDA (batched angles, one polarization upload).\n");
+	}
+#elif defined(ADDA_CUDA)
+	if (IFROOT) PrintBoth(logfile,"Far-field backend: CPU (CUDA batching requires sequential non-sparse mode).\n");
+#endif
+}
+
+void CalcFieldEnd(void)
+{
+#if defined(ADDA_CUDA) && !defined(SPARSE) && !defined(PARALLEL)
+	if (cuda_farfield_active) {
+		adda_cuda_farfield_end();
+		cuda_farfield_active=false;
+	}
+#endif
+}
 
 //======================================================================================================================
 
@@ -799,6 +881,29 @@ void CalcField(doublecomplex ebuff[static restrict 3], // where to write calcula
 	else CalcFieldFree(ebuff,n);
 }
 
+void CalcFieldBatch(doublecomplex * restrict output,const double * restrict directions,size_t count)
+/* All directions are expressed in the particle frame and ordered exactly as
+ * the caller's CPU loop. The backend returns 3 complex Cartesian components
+ * per direction, with the same normalization and IGT_SO correction as CalcField. */
+{
+	size_t start;
+	if (count>SIZE_MAX/3) LogError(ONE_POS,"Far-field batch index overflow");
+#if defined(ADDA_CUDA) && !defined(SPARSE) && !defined(PARALLEL)
+	if (cuda_farfield_active) {
+		const double kd_xyz[3]={kdX,kdY,kdZ};
+		for (start=0;start<count;) {
+			const size_t n=(count-start>FIELD_BATCH_SIZE) ? FIELD_BATCH_SIZE : count-start;
+			if (adda_cuda_farfield_eval(directions+3*start,n,kd_xyz,box_origin_unif,
+				WaveNum,ScatRelation==SQ_IGT_SO,output+3*start)!=0)
+				LogError(ONE_POS,"CUDA far-field evaluation failed: %s",adda_cuda_matvec_last_error());
+			start+=n;
+		}
+		return;
+	}
+#endif
+	for (start=0;start<count;start++) CalcField(output+3*start,directions+3*start);
+}
+
 //======================================================================================================================
 
 double ExtCross(const double * restrict incPol)
@@ -820,6 +925,9 @@ double ExtCross(const double * restrict incPol)
 	 */
 	else {
 		sum=0;
+	#if defined(ADDA_CUDA) && !defined(SPARSE) && !defined(PARALLEL)
+			if (!TryCudaCrossSections(1,NULL,&sum))
+	#endif
 		for (i=0;i<local_nvoid_Ndip;++i) sum+=cDotProd_Im(pvec+3*i,Einc+3*i); // sum{Im(P.E_inc*)}
 		MyInnerProduct(&sum,double_type,1,&Timing_ScatQuanComm);
 		sum*=FOUR_PI*WaveNum;
@@ -868,6 +976,9 @@ double AbsCross(void)
 			 */
 			temp1 = 2*WaveNum*WaveNum*WaveNum/3;
 			for (i=0;i<Nmat;i++) for (j=0;j<3;j++) mult[i][j]=-cimag(1/cc[i][j])-temp1;
+	#if defined(ADDA_CUDA) && !defined(SPARSE) && !defined(PARALLEL)
+				if (TryCudaCrossSections(0,&mult[0][0],&sum)) break;
+	#endif
 			for (dip=0,sum=0;dip<local_nvoid_Ndip;++dip) {
 				mat=material[dip];
 				index=3*dip;
@@ -880,6 +991,9 @@ double AbsCross(void)
 			 */
 			temp1 = 2*WaveNum*WaveNum*WaveNum/3;
 			for (i=0;i<Nmat;i++) for (j=0;j<3;j++) mult[i][j]=-cimag(chi_inv[i][j]);
+	#if defined(ADDA_CUDA) && !defined(SPARSE) && !defined(PARALLEL)
+				if (TryCudaCrossSections(0,&mult[0][0],&sum)) break;
+	#endif
 			for (dip=0,sum=0;dip<local_nvoid_Ndip;++dip) {
 				mat=material[dip];
 				index=3*dip;
@@ -910,6 +1024,9 @@ double DecayCross(void)
 	 * of G_i0.p0(*) together with Einc and use it here afterwards.
 	 */
 	sum=0;
+	#if defined(ADDA_CUDA) && !defined(SPARSE) && !defined(PARALLEL)
+		if (!TryCudaCrossSections(2,NULL,&sum))
+	#endif
 	for (i=0;i<local_nvoid_Ndip;++i) sum+=cimag(cDotProd_conj(pvec+3*i,Einc+3*i)); // sum{Im(P.E_inc)}
 	MyInnerProduct(&sum,double_type,1,&Timing_ScatQuanComm);
 	return FOUR_PI*WaveNum*sum;
@@ -967,44 +1084,43 @@ void SetScatPlane(const double ct,const double st,const double phi,double robs[s
 void CalcAlldir(void)
 // calculate scattered field in many directions
 {
-	int index,npoints,point;
-	size_t i,j;
+	size_t npoints,point,b,nqueued,i,j,index;
 	TIME_TYPE tstart;
-	double robserver[3],incPolpar[3],incPolper[3],cthet,sthet,th,ph;
-	doublecomplex ebuff[3];
+	double directions[FIELD_BATCH_SIZE][3],polpar[FIELD_BATCH_SIZE][3],polper[FIELD_BATCH_SIZE][3];
+	doublecomplex ebuff[FIELD_BATCH_SIZE][3];
+	double cthet,sthet,th,ph;
 
 	// Calculate field
 	tstart = GET_TIME();
+	if (phi_int.N && theta_int.N>SIZE_MAX/phi_int.N)
+		LogError(ONE_POS,"Whole-angle far-field grid size overflow");
 	npoints = theta_int.N*phi_int.N;
+	if (npoints>SIZE_MAX/2) LogError(ONE_POS,"Whole-angle far-field output size overflow");
 	if (IFROOT) PRINTFB("Calculating scattered field for the whole solid angle:\n");
-	for (i=0,point=0;i<theta_int.N;++i) {
-		th=Deg2Rad(theta_int.val[i]);
-		cthet=cos(th);
-		sthet=sin(th);
-		for (j=0;j<phi_int.N;++j) {
+	for (point=0;point<npoints;) {
+		nqueued=MIN(FIELD_BATCH_SIZE,npoints-point);
+		for (b=0;b<nqueued;b++) {
+			const size_t angle=point+b;
+			i=angle/phi_int.N;
+			j=angle%phi_int.N;
+			th=Deg2Rad(theta_int.val[i]);
+			cthet=cos(th);
+			sthet=sin(th);
 			ph=Deg2Rad(phi_int.val[j]);
-			/* set robserver and unit vector for Eper (determines scattering plane); actually Eper and Epar are
-			 * irrelevant, since we are interested only in |E|^2. But projecting the vector on two axes helps to
-			 * somewhat decrease communication time. We also may need these components in the future.
-			 */
-			SetScatPlane(cthet,sthet,ph,robserver,incPolper);
-			// set unit vector for Epar
-			CrossProd(robserver,incPolper,incPolpar);
-			// calculate scattered field - main bottleneck
-			CalcField(ebuff,robserver);
-			/* Set Epar and Eper - use separate E_ad array to store them (to decrease communications in 1.5 times).
-			 * Writing a special case for sequential mode can eliminate the need of E_ad altogether. Moreover,
-			 * E2_alldir can be stored in 1/4 of memory allocated for E_ad. However, we do not do it, because it doesn't
-			 * seem so significant. And, more importantly, complex fields may also be useful in the future, e.g.
-			 * for radiation force calculation through integration of the far-field
-			 */
-			index=2*point;
-			E_ad[index]=crDotProd(ebuff,incPolper);
-			E_ad[index+1]=crDotProd(ebuff,incPolpar);
-			point++;
-			// show progress
-			if (((10*point)%npoints)<10 && IFROOT) PRINTFB(" %d%%",100*point/npoints);
+			/* Keep the original Eper/Epar scattering-plane conventions. */
+			SetScatPlane(cthet,sthet,ph,directions[b],polper[b]);
+			CrossProd(directions[b],polper[b],polpar[b]);
 		}
+		CalcFieldBatch(&ebuff[0][0],&directions[0][0],nqueued);
+		for (b=0;b<nqueued;b++) {
+			/* Preserve complex Eper/Epar for the host Romberg integrations. */
+			index=2*(point+b);
+			E_ad[index]=crDotProd(ebuff[b],polper[b]);
+			E_ad[index+1]=crDotProd(ebuff[b],polpar[b]);
+			if (((10*(point+b+1))%npoints)<10 && IFROOT)
+				PRINTFB(" %d%%",(int)(100*(point+b+1)/npoints));
+		}
+		point+=nqueued;
 	}
 	// accumulate fields
 	Accumulate(E_ad,cmplx_type,2*npoints,&Timing_EFieldADComm);
@@ -1031,10 +1147,11 @@ void CalcAlldir(void)
 void CalcScatGrid(const enum incpol which)
 // calculate scattered field in many directions
 {
-	size_t i,j,n,point,index;
+	size_t i,j,n,point,index,b,nqueued;
 	TIME_TYPE tstart;
-	double robserver[3],incPolpar[3],incPolper[3],cthet,sthet,th,ph;
-	doublecomplex ebuff[3];
+	double directions[FIELD_BATCH_SIZE][3],polpar[FIELD_BATCH_SIZE][3],polper[FIELD_BATCH_SIZE][3];
+	doublecomplex ebuff[FIELD_BATCH_SIZE][3];
+	double cthet,sthet,th,ph;
 	doublecomplex *Egrid; // either EgridX or EgridY
 
 	// Calculate field
@@ -1046,28 +1163,30 @@ void CalcScatGrid(const enum incpol which)
 	if (angles.type==SG_GRID) n=angles.phi.N;
 	else n=1; // angles.type==SG_PAIRS
 	if (IFROOT) PRINTFB("Calculating grid of scattered field:\n");
-	// main cycle
-	for (i=0,point=0;i<angles.theta.N;++i) {
-		th=Deg2Rad(angles.theta.val[i]);
-		cthet=cos(th);
-		sthet=sin(th);
-		for (j=0;j<n;++j) {
+	// Same angle order as the scalar path, in bounded consecutive batches.
+	for (point=0;point<angles.N;) {
+		nqueued=MIN(FIELD_BATCH_SIZE,angles.N-point);
+		for (b=0;b<nqueued;b++) {
+			const size_t angle=point+b;
+			i=angle/n;
+			j=angle%n;
+			th=Deg2Rad(angles.theta.val[i]);
+			cthet=cos(th);
+			sthet=sin(th);
 			if (angles.type==SG_GRID) ph=Deg2Rad(angles.phi.val[j]);
 			else ph=Deg2Rad(angles.phi.val[i]); // angles.type==SG_PAIRS
-			// set robserver and unit vector for Eper (determines scattering plane)
-			SetScatPlane(cthet,sthet,ph,robserver,incPolper);
-			// set unit vector for Epar
-			CrossProd(robserver,incPolper,incPolpar);
-			// calculate scattered field - main bottleneck
-			CalcField(ebuff,robserver);
-			// set Epar and Eper - use Egrid array to store them (to decrease communications in 1.5 times)
-			index=2*point;
-			Egrid[index]=crDotProd(ebuff,incPolper);
-			Egrid[index+1]=crDotProd(ebuff,incPolpar);
-			point++;
-			// show progress; the value is always from 0 to 100, so conversion to int is safe
-			if (((10*point)%angles.N)<10 && IFROOT) PRINTFB(" %d%%",(int)(100*point/angles.N));
+			SetScatPlane(cthet,sthet,ph,directions[b],polper[b]);
+			CrossProd(directions[b],polper[b],polpar[b]);
 		}
+		CalcFieldBatch(&ebuff[0][0],&directions[0][0],nqueued);
+		for (b=0;b<nqueued;b++) {
+			index=2*(point+b);
+			Egrid[index]=crDotProd(ebuff[b],polper[b]);
+			Egrid[index+1]=crDotProd(ebuff[b],polpar[b]);
+			if (((10*(point+b+1))%angles.N)<10 && IFROOT)
+				PRINTFB(" %d%%",(int)(100*(point+b+1)/angles.N));
+		}
+		point+=nqueued;
 	}
 	// accumulate fields; timing
 	Accumulate(Egrid,cmplx_type,2*angles.N,&Timing_EFieldSGComm);
@@ -1263,6 +1382,33 @@ void Frp_mat(double Finc_tot[static restrict 3],double Fsca_tot[static restrict 
 	Pn_k,    // P*_j.n_jk
 	inp;     // P*_j.P_k
 	size_t mem=0; // memory count
+
+#if defined(ADDA_CUDA) && !defined(SPARSE) && !defined(PARALLEL)
+	/* Optional CUDA direct pair sum for a complete sequential free-space
+	 * plane-wave domain. Keep the original CPU expression below unchanged. */
+	const char *const cuda_force=getenv("ADDA_CUDA_FORCE");
+	if (cuda_force!=NULL && strcmp(cuda_force,"1")==0 && !surface &&
+		beamtype==B_PLANE && nvoid_Ndip==local_nvoid_Ndip && local_nvoid_d0==0) {
+#ifdef ADDA_SINGLE
+		const size_t real_bytes=sizeof(float);
+#else
+		const size_t real_bytes=sizeof(double);
+#endif
+		if (sizeof(doublecomplex)!=2*real_bytes || adda_cuda_backend_real_bytes()!=(int)real_bytes)
+			LogError(ONE_POS,"CUDA radiation-force complex precision/ABI mismatch");
+		if (local_nvoid_Ndip>SIZE_MAX/(3*sizeof(doublecomplex)) ||
+			local_nvoid_Ndip>SIZE_MAX/(3*sizeof(double)))
+			LogError(ONE_POS,"CUDA radiation-force vector size overflow");
+		if (adda_cuda_radiation_force(pvec,Einc,DipoleCoord,local_nvoid_Ndip,WaveNum,
+			prop,Frp,Finc_tot,Fsca_tot)!=0)
+			LogError(ONE_POS,"CUDA radiation-force direct pair sum failed: %s",
+				adda_cuda_matvec_last_error());
+		if (IFROOT) PrintBoth(logfile,"Radiation force backend: CUDA direct pair sum.\n");
+		MyInnerProduct(Finc_tot,double_type,3,&Timing_ScatQuanComm);
+		MyInnerProduct(Fsca_tot,double_type,3,&Timing_ScatQuanComm);
+		return;
+	}
+#endif
 
 	// initialize
 	vInit(Fsca_tot);

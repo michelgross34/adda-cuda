@@ -52,6 +52,87 @@ void adda_kernel_iterMultSelfConjKernel(unsigned int dipBlocks, unsigned int thr
 void adda_kernel_convertComplexF32ToF64Kernel(unsigned int dipBlocks, unsigned int threads, const cuFloatComplex *src, AddaCudaKernelDoubleComplex *dst, size_t n);
 void adda_kernel_convertComplexPairF32ToF64Kernel(unsigned int dipBlocks, unsigned int threads, const cuFloatComplex *src_a, const cuFloatComplex *src_b, AddaCudaKernelDoubleComplex *dst_a, AddaCudaKernelDoubleComplex *dst_b, size_t n);
 
+/* GPU-only far-field, phase 1 over angle x dipole-group and phase 2 over
+ * groups. The two launchers are exported from the nvcc DLL; the split host
+ * wrapper locates them at runtime to retain the historical .def import ABI. */
+void adda_kernel_farfield_partials(unsigned int groups, unsigned int angles,
+                                   const AddaCudaKernelComplex *pvec,
+                                   const unsigned short *position, size_t ndip,
+                                   const double *directions_xyz,
+                                   double kdX, double kdY, double kdZ,
+                                   AddaCudaKernelComplex *partials);
+void adda_kernel_farfield_finish(unsigned int groups, unsigned int angles,
+                                 const AddaCudaKernelComplex *partials,
+                                 const double *directions_xyz,
+                                 double kdX, double kdY, double kdZ,
+                                 double originX, double originY, double originZ,
+                                 double wave_num, int igt_so,
+                                 AddaCudaKernelComplex *out_xyz_complex);
+
+/* Plane-wave illumination; buffers are on device, parameters are physical doubles. */
+void adda_kernel_incidentPlane(unsigned int blocks, unsigned int threads,
+                               const double *coords_xyz, size_t ndip,
+                               double center_x, double center_y, double center_z,
+                               double prop_x, double prop_y, double prop_z,
+                               double pol_x, double pol_y, double pol_z,
+                               double wave_num, AddaCudaKernelComplex *out);
+
+/* Shared POD GPU interface for Gaussian beams. 'params' is 16 doubles:
+ * beam center[3], prop[3], ex[3], ey[3], wave_num,scale_x,scale_z,s.
+ * The kernel evaluates the complete CPU polynomial in FP64, even when
+ * AddaCudaKernelComplex is cuFloatComplex. model=1,3,5. */
+void adda_kernel_incidentGaussian(unsigned int blocks,unsigned int threads,
+                                  const double *coords_xyz,size_t ndip,
+                                  const double *params,int model,
+                                  AddaCudaKernelComplex *out);
+
+void adda_kernel_greenExpand(unsigned int blocks,unsigned int threads,
+                             const AddaCudaKernelComplex *spatial,
+                             AddaCudaKernelComplex *grid,
+                             size_t gridX,size_t gridY,size_t gridZ,
+                             int component);
+void adda_kernel_greenExtract(unsigned int blocks,unsigned int threads,
+                              const AddaCudaKernelComplex *grid,
+                              AddaCudaKernelComplex *spectral,
+                              size_t gridX,size_t gridY,size_t gridZ,
+                              int component);
+void adda_kernel_greenPointSpatial(unsigned int blocks,unsigned int threads,
+                                   AddaCudaKernelComplex *spatial,
+                                   size_t nx,size_t ny,size_t nz,
+                                   size_t boxX,size_t boxY,size_t boxZ,
+                                   double dsX,double dsY,double dsZ,double wave_num);
+void adda_kernel_greenNlocSpatial(unsigned int blocks,unsigned int threads,
+                                  AddaCudaKernelComplex *spatial,
+                                  size_t nx,size_t ny,size_t nz,
+                                  size_t boxX,size_t boxY,size_t boxZ,
+                                  double dsX,double dsY,double dsZ,
+                                  double gridspace,double gaussian_width,
+                                  int averageH);
+
+void adda_kernel_crossSectionPartial(unsigned int blocks,unsigned int threads,
+                                     const AddaCudaKernelComplex *pvec,
+                                     const AddaCudaKernelComplex *einc,
+                                     const unsigned char *material,
+                                     const double *coeffs,size_t ndip,
+                                     int nmat,int mode,double *partials);
+void adda_kernel_crossSectionFinish(unsigned int threads,
+                                    const double *partials,size_t blocks,
+                                    double *result);
+
+/* Frp_mat: phase one assigns a CUDA block to every j, with threads iterating
+ * over all k != j; writes 6 FP64 partials (Finc[3], Fsca[3]) per dipole.
+ * Phase two reduces all j deterministically to six FP64 totals. */
+void adda_kernel_radiationForcePairs(unsigned int dipoles,unsigned int threads,
+                                     const AddaCudaKernelComplex *pvec,
+                                     const AddaCudaKernelComplex *einc,
+                                     const double *coords_xyz,size_t ndip,
+                                     double wave_num,
+                                     double prop_x,double prop_y,double prop_z,
+                                     double *per_j_six,double *frp_xyz);
+void adda_kernel_radiationForceFinish(unsigned int threads,
+                                      const double *per_j_six,size_t ndip,
+                                      double *totals_six);
+
 #ifdef __cplusplus
 }
 #endif

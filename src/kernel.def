@@ -29,3 +29,15 @@ EXPORTS
     adda_kernel_iterMultSelfConjKernel
     adda_kernel_convertComplexF32ToF64Kernel
     adda_kernel_convertComplexPairF32ToF64Kernel
+    adda_kernel_farfield_partials
+    adda_kernel_farfield_finish
+    adda_kernel_incidentPlane
+    adda_kernel_incidentGaussian
+    adda_kernel_greenExpand
+    adda_kernel_greenExtract
+    adda_kernel_greenPointSpatial
+    adda_kernel_greenNlocSpatial
+    adda_kernel_crossSectionPartial
+    adda_kernel_crossSectionFinish
+    adda_kernel_radiationForcePairs
+    adda_kernel_radiationForceFinish

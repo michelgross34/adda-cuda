@@ -22,7 +22,7 @@
 #endif
 #ifdef OPENCL
 // CLFFT and CLFFT_APPLE may potentially interfere with definitions in clFFT.h (CLFFT_...), but this is unlikely
-#	ifndef CLFFT_APPLE
+#	if !defined(CLFFT_APPLE) && !defined(ADDA_OCL_VKFFT)
 #		define CLFFT // default one (former clAmdFft, now officially called clFTT)
 #	endif
 #endif

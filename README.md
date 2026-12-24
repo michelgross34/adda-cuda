@@ -32,6 +32,36 @@ ADDA calculates electromagnetic scattering and absorption by particles of arbitr
 
 - Development provenance: the main code was developed from the sequential ADDA repository code, without MPI and without OpenCL, with assistance from ChatGPT Sol 5.6 in web mode. The CUDA port started from upstream ADDA version `1.5.0-alpha3`, branch `master`, commit [`8f550a7786bd4cff5abf3cb2f2180690a08e1157`](https://github.com/adda-team/adda/commit/8f550a7786bd4cff5abf3cb2f2180690a08e1157) (short SHA `8f550a7`), authored by Maxim Yurkin and dated 30 March 2026 at 08:45:28 UTC, with commit message “minor changes”. This exact upstream commit is the reference baseline for source-code diffs against ADDA-CUDA. The Lanier preconditioner code was developed from Steven Lanier’s article and from written code supplied by Steven Lanier.
 
+# OpenCL with VkFFT
+
+The CMake target `adda_ocl` uses the VkFFT and Khronos OpenCL sources in
+`third_party/`. Building this target requires a C compiler, FFTW3 for the
+host preparation of the Green tensor, and a Fortran compiler with the
+default options. Running it requires an OpenCL GPU driver with FP64.
+On Windows, CMake copies the bundled loader next to the executable.
+
+```sh
+cmake -S . -B build_ocl -DADDA_OPENCL=ON -DADDA_CUDA=OFF -DADDA_SINGLE=OFF -DADDA_CUDA_SINGLE=OFF -DADDA_CUDA_SINGLE_SLICE=OFF -DADDA_CUDA_LOW_MEM_SINGLE=OFF
+cmake --build build_ocl --target adda_ocl
+```
+
+Set `FFTW3_ROOT` to the FFTW installation if required. The OpenCL solver
+uses three batched, interleaved VkFFT plans and preserves ADDA's unscaled
+inverse and reflected-surface transform directions.
+
+`src/gpu_device_core.h` shares the device implementations of the full-grid
+and slice MatVec kernels, Lanier vector operations, and solver vector kernels
+between NVCC and OpenCL C. The OpenCL target builds those kernels in its
+device program. Its current MatVec dispatch uses the existing OpenCL path.
+Porting the CUDA split backend's orchestration, optimized FFT layouts, and
+CUDA-only features to that shared kernel source remains a separate step.
+
+On Windows/MinGW with NVIDIA TITAN V, the OpenCL/VkFFT and CPU/FFTW builds
+with Fortran enabled agreed on a grid-8 sphere in free space and above a
+substrate. Maximum absolute differences in the 91-angle Mueller output
+were approximately `6.3e-17` and `1.1e-15`, respectively. The shared
+device source also compiled with NVCC 11.8 in FP32 and FP64.
+
 # Split CUDA backend and CLion host debugging
 
 The default architecture is controlled by:

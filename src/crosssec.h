@@ -20,6 +20,13 @@
 #include "types.h" // for doublecomplex
 
 void CalcField(doublecomplex ebuff[static restrict 3],const double n[static restrict 3]);
+/* Prepare a CUDA copy of the solved polarizations once per incident polarization.
+ * Unsupported backends and ADDA_CUDA_FARFIELD=0 use the unchanged CPU field routine. */
+void CalcFieldBegin(void);
+void CalcFieldEnd(void);
+void CalcFieldBatch(doublecomplex * restrict output,const double * restrict directions,size_t count);
+/* Bound temporary C99 host buffers and each CUDA far-field evaluation. */
+#define FIELD_BATCH_SIZE 256
 void InitRotation(void);
 double ExtCross(const double * restrict incPol);
 double AbsCross(void);

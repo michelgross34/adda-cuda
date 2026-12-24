@@ -31,8 +31,19 @@
 #include "interaction.h"
 #include "param.h"
 #include "vars.h"
+#if defined(ADDA_CUDA) && !defined(SPARSE) && !defined(PARALLEL)
+#include "cudamatvec_backend.h" // CUDA incident-field C ABI, no CUDA types in C99
+/* Kept explicit here while the CUDA backend header is updated independently.
+ * Both declarations must match exactly. */
+extern int adda_cuda_incident_gaussian_beam(const double *coords_xyz,size_t ndip,
+	const double *beam_center_xyz,const double *prop_xyz,
+	const double *ex_xyz,const double *ey_xyz,
+	double wave_num,double scale_x,double scale_z,double s,
+	int model,void *out_xyz_complex);
+#endif
 // system headers
 #include <stdio.h>
+#include <stdint.h> // SIZE_MAX
 #include <stdlib.h> // for abs()
 #include <string.h>
 
@@ -356,6 +367,36 @@ void GenerateB (const enum incpol which,   // x - or y polarized incident light
 
 	switch (beamtype) {
 		case B_PLANE: // plane is separate to be fast (for non-surface)
+#if defined(ADDA_CUDA) && !defined(SPARSE) && !defined(PARALLEL)
+			if (!surface) {
+				const char *cuda_illumination=getenv("ADDA_CUDA_ILLUMINATION");
+				if (cuda_illumination==NULL || strcmp(cuda_illumination,"0")!=0) {
+					/* DipoleCoord has 3*ndip real doubles, while b holds
+					 * 3*ndip C99 complexes in the selected numerical precision.
+					 * GPU computes exactly the free-space CPU plane-wave formula:
+					 * b[3*i+c] = ex[c]*exp(i*WaveNum*
+					 *                    dot(DipoleCoord+3*i-beam_center,prop)).
+					 */
+#ifdef ADDA_SINGLE
+					const size_t real_bytes=sizeof(float);
+#else
+					const size_t real_bytes=sizeof(double);
+#endif
+					if (sizeof(doublecomplex)!=2*real_bytes ||
+					    adda_cuda_backend_real_bytes()!=(int)real_bytes)
+						LogError(ONE_POS,"CUDA incident-field complex precision/ABI mismatch");
+					if (local_nvoid_Ndip>SIZE_MAX/(3*sizeof(double)) ||
+					    local_nvoid_Ndip>SIZE_MAX/(3*sizeof(doublecomplex)))
+						LogError(ONE_POS,"CUDA incident-field buffer size overflow");
+					if (adda_cuda_incident_plane_wave(DipoleCoord,local_nvoid_Ndip,
+					                                 beam_center,prop,ex,WaveNum,b)!=0)
+						LogError(ONE_POS,"CUDA incident-field generation failed: %s",
+						         adda_cuda_matvec_last_error());
+					if (IFROOT) PrintBoth(logfile,"Incident field backend: CUDA (plane wave, direct dipole kernel).\n");
+					return;
+				}
+			}
+#endif
 			if (surface) {
 				/* With respect to normalization we use here the same assumption as in the free space - the origin is in
 				 * the particle center, and amplitude of incoming plane wave is equal to 1. Then irradiance of the beam
@@ -480,6 +521,37 @@ void GenerateB (const enum incpol which,   // x - or y polarized incident light
 		case B_LMINUS:
 		case B_DAVIS3:
 		case B_BARTON5:
+#if defined(ADDA_CUDA) && !defined(SPARSE) && !defined(PARALLEL)
+				/* Preserve the C99 Gaussian formulas below as the reference path.
+				 * Each dipole is independent; use only this process's local voxels.
+				 * Unlike the plane-wave backend, Gaussian CUDA is strictly opt-in. */
+				if (!surface) {
+					const char *cuda_gaussian=getenv("ADDA_CUDA_ILLUMINATION_GAUSSIAN");
+					if (cuda_gaussian!=NULL && strcmp(cuda_gaussian,"1")==0) {
+#ifdef ADDA_SINGLE
+						const size_t real_bytes=sizeof(float);
+#else
+						const size_t real_bytes=sizeof(double);
+#endif
+						const int model=(beamtype==B_LMINUS ? 1 :
+						                 (beamtype==B_DAVIS3 ? 3 : 5));
+						if (sizeof(doublecomplex)!=2*real_bytes ||
+						    adda_cuda_backend_real_bytes()!=(int)real_bytes)
+							LogError(ONE_POS,"CUDA Gaussian incident-field complex precision/ABI mismatch");
+						if (local_nvoid_Ndip>SIZE_MAX/(3*sizeof(double)) ||
+						    local_nvoid_Ndip>SIZE_MAX/(3*sizeof(doublecomplex)))
+							LogError(ONE_POS,"CUDA Gaussian incident-field buffer size overflow");
+						if (adda_cuda_incident_gaussian_beam(DipoleCoord,local_nvoid_Ndip,
+						                                    beam_center,prop,ex,ey,
+						                                    WaveNum,scale_x,scale_z,s,model,b)!=0)
+							LogError(ONE_POS,"CUDA Gaussian incident-field generation failed: %s",
+							         adda_cuda_matvec_last_error());
+						if (IFROOT) PrintBoth(logfile,
+							"Incident field backend: CUDA (Gaussian beam, model %d).\n",model);
+						return;
+					}
+				}
+#endif
 			for (i=0;i<local_nvoid_Ndip;i++) {
 				j=3*i;
 				// set relative coordinates (in beam's coordinate system)

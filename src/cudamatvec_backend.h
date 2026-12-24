@@ -107,6 +107,134 @@ int adda_cuda_matvec_execute(const void *argvec, void *resultvec, int her,
 int adda_cuda_matvec_execute_gpu(const void *argvec_id, const void *resultvec_id,
                                  int her, double *inprod, double *elapsed_ms);
 
+/* Free-space far-field amplitudes, independent of the MatVec FFT mode.
+ * begin() snapshots 3*ndip C99 complex dipole polarizations and 3*ndip
+ * unsigned-short lattice coordinates (x,y,z), holding both on the GPU until
+ * end(). The complex precision is selected by adda_cuda_backend_real_bytes().
+ * eval() accepts count contiguous real direction triplets and writes count
+ * contiguous complex field triplets, with interleaved real/imaginary scalars
+ * (C99 float/double complex == cuFloatComplex/cuDoubleComplex).
+ * kd_xyz = (kdX,kdY,kdZ); origin_xyz is the physical first-voxel origin;
+ * wave_num is the physical wave number. igt_so enables the second-order
+ * voxel-integration correction. count=0 is a valid no-op.
+ * All work is CUDA-only; non-zero return means an error retrievable from
+ * adda_cuda_matvec_last_error(). No implicit CPU computation is performed. */
+int adda_cuda_farfield_begin(const void *pvec, const unsigned short *position,
+                             size_t ndip);
+int adda_cuda_farfield_eval(const double *directions_xyz, size_t count,
+                            const double *kd_xyz, const double *origin_xyz,
+                            double wave_num, int igt_so, void *out_xyz_complex);
+void adda_cuda_farfield_end(void);
+
+/* Exact pairwise free-space Frp_mat radiation force (src/crosssec.c).
+ * pvec and einc are 3*ndip packed C99 complex values in the backend's
+ * selected precision (float/double). coords_xyz are 3*ndip physical doubles.
+ * For every j, sum the full j != k scattering force; the incident term uses
+ * the supplied plane-wave direction prop_xyz and wave number. All pairwise
+ * interactions and reductions use FP64, including in the float32 backend.
+ * frp_xyz, when non-NULL, receives the incident + scattered force per dipole
+ * as 3*ndip doubles. finc_tot_xyz and fsca_tot_xyz are mandatory 3-vectors.
+ * Non-zero status is an explicit CUDA/input error; retrieve the message with
+ * adda_cuda_matvec_last_error(). Unsupported physical modes are screened by
+ * the C99 frontend; this entry point itself never falls back to the CPU. */
+int adda_cuda_radiation_force(const void *pvec,const void *einc,
+                              const double *coords_xyz,size_t ndip,
+                              double wave_num,const double *prop_xyz,
+                              double *frp_xyz,double finc_tot_xyz[3],
+                              double fsca_tot_xyz[3]);
+
+/* Free-space plane-wave incident field, generated entirely by a CUDA kernel.
+ * Coordinates, beam centre, direction and polarization are physical doubles.
+ * The output is 3*ndip C99 complexes, represented by packed pairs of
+ * float/double according to adda_cuda_backend_real_bytes().
+ * Only the C99 frontend decides whether this fast path is physically valid. */
+int adda_cuda_incident_plane_wave(const double *coords_xyz, size_t ndip,
+                                  const double *beam_center_xyz,
+                                  const double *prop_xyz,
+                                  const double *polarization_xyz,
+                                  double wave_num, void *out_xyz_complex);
+
+/* Exact Gaussian-beam illumination of GenerateB.c (beam modes B_LMINUS,
+ * B_DAVIS3 and B_BARTON5). model=1 (L-), 3 (Davis third order), 5
+ * (Barton fifth order). The three beam vectors and coordinates are physical
+ * doubles; scale_x, scale_z and s are computed by the unchanged C99 caller.
+ * Each of the 3*ndip output samples is an interleaved complex scalar with
+ * the CUDA backend's selected real precision (FP32/FP64). All internal
+ * complex arithmetic is FP64; the output is converted only at storage.
+ * Returns zero on success, or nonzero with details accessible through
+ * adda_cuda_matvec_last_error(). No MatVec initialization is required. */
+int adda_cuda_incident_gaussian_beam(const double *coords_xyz,size_t ndip,
+                                    const double *beam_center_xyz,
+                                    const double *prop_xyz,
+                                    const double *ex_xyz,const double *ey_xyz,
+                                    double wave_num,double scale_x,
+                                    double scale_z,double s,int model,
+                                    void *out_xyz_complex);
+
+/* Green-tensor initialization FFT, free-space/reduced symmetry only.
+ * spatial_green: six interleaved complex components on
+ * [z=0..gridZ/2-1][y=0..gridY/2-1][x=0..gridX-1].
+ * The kernel reconstructs the full y/z mirror parities, computes six
+ * 3-D cuFFTs, and extracts -FFT(G)/N into:
+ * [x][z=0..gridZ/2][y=0..gridY/2][six complex components].
+ * The input/output may alias (the source data are uploaded first).
+ * This ABI uses only opaque C99-compatible complex buffer pointers. */
+int adda_cuda_green_fft_reduced(const void *spatial_green,
+                               size_t gridX,size_t gridY,size_t gridZ,
+                               void *spectral_green);
+
+/* Point-dipole Green interaction in real space, one GPU thread per lattice
+ * displacement. Produces the same six-component reduced spatial layout
+ * accepted by adda_cuda_green_fft_reduced. Used only for G_POINT_DIP without
+ * substrate, sparse or distributed modes. */
+int adda_cuda_green_point_spatial(size_t gridX,size_t gridY,size_t gridZ,
+                                  size_t boxX,size_t boxY,size_t boxZ,
+                                  double dsX,double dsY,double dsZ,
+                                  double wave_num,void *spatial_green_out);
+
+/* NLOC and NLOC_AV: generate the six static nonlocal Green components in
+ * C99 complex-compatible reduced spatial layout [z][y][x][6].
+ * averageH=0 corresponds to -int nloc Rp; averageH=1 to nloc_av Rp.
+ * Restricted by the frontend to cubic voxels, free space and reduced FFT. */
+int adda_cuda_green_nloc_spatial(size_t gridX,size_t gridY,size_t gridZ,
+                                 size_t boxX,size_t boxY,size_t boxZ,
+                                 double dsX,double dsY,double dsZ,
+                                 double gridspace,double gaussian_width,
+                                 int averageH,void *spatial_green_out);
+
+/* Fused NLOC/NLOC_AV spatial kernel + six cuFFT 3D transforms, with no
+ * intermediate GPU->CPU->GPU copy of the large Green tensor.
+ * The ONLY output transfer is the same reduced complex spectrum that
+ * InitDmatrix() expects. This does not change the physical model. */
+int adda_cuda_green_nloc_fft_reduced(size_t gridX,size_t gridY,size_t gridZ,
+                                     size_t boxX,size_t boxY,size_t boxZ,
+                                     double dsX,double dsY,double dsZ,
+                                     double gridspace,double gaussian_width,
+                                     int averageH,void *spectral_green_out);
+
+/* Fused Green point-dipole initialisation: spatial generation and all six
+ * 3-D cuFFTs run on the same GPU buffers without host intermediate copies.
+ * Only the final reduced spectral Green tensor is returned in C99 packed
+ * complex storage (layout identical to adda_cuda_green_fft_reduced).
+ * The caller must restrict this to reduced, free-space, point-dipole mode. */
+int adda_cuda_green_point_fft_reduced(size_t gridX,size_t gridY,size_t gridZ,
+                                     size_t boxX,size_t boxY,size_t boxZ,
+                                     double dsX,double dsY,double dsZ,
+                                     double wave_num,void *spectral_green_out);
+
+/* CUDA reduction for cross-section diagnostics. Inputs pvec and Einc
+ * are packed triplets of C99 float/double complex values. Coeffs are
+ * double[3*nmat] and material is unsigned char[ndip].
+ * mode 0: sum(coeff[mat,c] * |P[dip,c]|^2)
+ * mode 1: sum(Im(P[dip,c] * conj(Einc[dip,c])))
+ * mode 2: sum(Im(P[dip,c] * Einc[dip,c])).
+ * The result is a real double. All reductions occur on device;
+ * no C99 complex types cross into NVCC/MSVC. */
+int adda_cuda_cross_sections_reduce(const void *pvec, const void *einc,
+                                    const unsigned char *material, size_t ndip,
+                                    const double *coeffs, size_t nmat,
+                                    int mode, double *sum_out);
+
 /* ADDA_LANIER_REFERENCE15X_V4
  * Homogeneous 3-D circulant preconditioner for the transformed ADDA system
  * A = I + S D S. The CPU builder precomputes six reduced inverse spectra
