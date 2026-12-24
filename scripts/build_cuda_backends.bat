@@ -18,6 +18,7 @@ set "BACKEND_OUT=%ROOT%\cuda-backend\release"
 set "KERNEL_SRC=%ROOT%\src\kernel.cu"
 set "KERNEL_DEF=%ROOT%\src\kernel.def"
 set "BACKEND_SRC=%ROOT%\src\cudamatvec_backend.cu"
+set "GPU_UTILS_SRC=%ROOT%\src\gpu_utils.c"
 set "BACKEND_DEF=%ROOT%\src\cudamatvec_backend.def"
 set "BACKEND_SINGLE_DEF=%ROOT%\src\cudamatvec_backend_single.def"
 
@@ -37,6 +38,7 @@ where nvcc.exe >nul 2>&1 || (echo ERROR: nvcc.exe not found & exit /b 1)
 if not exist "%KERNEL_SRC%" (echo ERROR: missing %KERNEL_SRC% & exit /b 1)
 if not exist "%KERNEL_DEF%" (echo ERROR: missing %KERNEL_DEF% & exit /b 1)
 if not exist "%BACKEND_SRC%" (echo ERROR: missing %BACKEND_SRC% & exit /b 1)
+if not exist "%GPU_UTILS_SRC%" (echo ERROR: missing %GPU_UTILS_SRC% & exit /b 1)
 if not exist "%BACKEND_DEF%" (echo ERROR: missing %BACKEND_DEF% & exit /b 1)
 if not exist "%BACKEND_SINGLE_DEF%" (echo ERROR: missing %BACKEND_SINGLE_DEF% & exit /b 1)
 
@@ -135,7 +137,7 @@ set "GNULIB=%BACKEND_OUT%\lib%BASE%.a"
 echo [CUDA monolithic %LABEL%] nvcc %ARCHFLAG% -O3 %PRECDEF%
 del /q "%DLL%" "%MSVCLIB%" "%GNULIB%" 2>nul
 nvcc -std=c++14 --shared -O3 %ARCHFLAG% %PRECDEF% ^
-  -I"%ROOT%\src" "%BACKEND_SRC%" ^
+  -I"%ROOT%\src" "%BACKEND_SRC%" "%GPU_UTILS_SRC%" ^
   -lcufft -lcublas ^
   -Xlinker "/DEF:%CURDEF%" ^
   -Xlinker "/IMPLIB:%MSVCLIB%" ^

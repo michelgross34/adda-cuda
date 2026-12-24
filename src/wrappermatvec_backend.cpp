@@ -21,6 +21,7 @@
 #include <cublas_v2.h>
 #include <cuComplex.h>
 #include "kernel.h"
+#include "gpu_utils.h"
 
 #include <cerrno>
 #include <climits>
@@ -259,11 +260,11 @@ FarfieldState ff;
 
 void farfieldReleaseNoFail()
 {
-    if(ff.d_output) cudaFree(ff.d_output);
-    if(ff.d_partials) cudaFree(ff.d_partials);
-    if(ff.d_directions) cudaFree(ff.d_directions);
-    if(ff.d_position) cudaFree(ff.d_position);
-    if(ff.d_pvec) cudaFree(ff.d_pvec);
+    if(ff.d_output) free_gpu(ff.d_output);
+    if(ff.d_partials) free_gpu(ff.d_partials);
+    if(ff.d_directions) free_gpu(ff.d_directions);
+    if(ff.d_position) free_gpu(ff.d_position);
+    if(ff.d_pvec) free_gpu(ff.d_pvec);
     ff=FarfieldState{};
 }
 
@@ -495,39 +496,39 @@ void freeContext()
     }
     if (g.plan3d) { cufftDestroy(g.plan3d); g.plan3d = 0; }
 
-    /* Do not call cudaFree(NULL) here. On CUDA 11.8 a null cudaFree is the
+    /* Do not call free_gpu(NULL) here. On CUDA 11.8 a null cudaFree is the
      * conventional way to force runtime/context initialization; doing that in
      * freeContext() before cudaSetDevice() would initialize the wrong/default
      * device. Only free allocations that actually exist. */
-    if (g.d_iter_extra) { cudaFree(g.d_iter_extra); g.d_iter_extra = nullptr; }
+    if (g.d_iter_extra) { free_gpu(g.d_iter_extra); g.d_iter_extra = nullptr; }
 #ifdef ADDA_CUDA_SINGLE_BACKEND
-    if (g.d_reduce_b) { cudaFree(g.d_reduce_b); g.d_reduce_b = nullptr; }
-    if (g.d_reduce_a) { cudaFree(g.d_reduce_a); g.d_reduce_a = nullptr; }
+    if (g.d_reduce_b) { free_gpu(g.d_reduce_b); g.d_reduce_b = nullptr; }
+    if (g.d_reduce_a) { free_gpu(g.d_reduce_a); g.d_reduce_a = nullptr; }
 #endif
-    if (g.d_fftWork) { cudaFree(g.d_fftWork); g.d_fftWork = nullptr; }
-    if (g.d_plane) { cudaFree(g.d_plane); g.d_plane = nullptr; }
-    if (g.d_slice) { cudaFree(g.d_slice); g.d_slice = nullptr; }
-    if (g.d_gridR) { cudaFree(g.d_gridR); g.d_gridR = nullptr; }
-    if (g.d_grid) { cudaFree(g.d_grid); g.d_grid = nullptr; }
-    if (g.d_lanier_coeff) { cudaFree(g.d_lanier_coeff); g.d_lanier_coeff = nullptr; }
-    if (g.d_lanier_grid) { cudaFree(g.d_lanier_grid); g.d_lanier_grid = nullptr; }
+    if (g.d_fftWork) { free_gpu(g.d_fftWork); g.d_fftWork = nullptr; }
+    if (g.d_plane) { free_gpu(g.d_plane); g.d_plane = nullptr; }
+    if (g.d_slice) { free_gpu(g.d_slice); g.d_slice = nullptr; }
+    if (g.d_gridR) { free_gpu(g.d_gridR); g.d_gridR = nullptr; }
+    if (g.d_grid) { free_gpu(g.d_grid); g.d_grid = nullptr; }
+    if (g.d_lanier_coeff) { free_gpu(g.d_lanier_coeff); g.d_lanier_coeff = nullptr; }
+    if (g.d_lanier_grid) { free_gpu(g.d_lanier_grid); g.d_lanier_grid = nullptr; }
     for(int ns=0;ns<LANIER_NESTED_MAX_SLOTS;ns++) {
-        if(g.nested[ns].coeff){cudaFree(g.nested[ns].coeff);g.nested[ns].coeff=nullptr;}
+        if(g.nested[ns].coeff){free_gpu(g.nested[ns].coeff);g.nested[ns].coeff=nullptr;}
     }
-    if (g.d_nested_fft_work) { cudaFree(g.d_nested_fft_work); g.d_nested_fft_work = nullptr; }
-    if (g.d_nested_grid_shared) { cudaFree(g.d_nested_grid_shared); g.d_nested_grid_shared = nullptr; }
-    if (g.d_schur_input) { cudaFree(g.d_schur_input); g.d_schur_input = nullptr; }
-    if (g.d_schur_corr) { cudaFree(g.d_schur_corr); g.d_schur_corr = nullptr; }
-    if (g.d_nested_tmp2) { cudaFree(g.d_nested_tmp2); g.d_nested_tmp2 = nullptr; }
-    if (g.d_nested_tmp1) { cudaFree(g.d_nested_tmp1); g.d_nested_tmp1 = nullptr; }
-    if (g.d_lanier_tmp) { cudaFree(g.d_lanier_tmp); g.d_lanier_tmp = nullptr; }
-    if (g.d_result) { cudaFree(g.d_result); g.d_result = nullptr; }
-    if (g.d_arg) { cudaFree(g.d_arg); g.d_arg = nullptr; }
-    if (g.d_position) { cudaFree(g.d_position); g.d_position = nullptr; }
-    if (g.d_material) { cudaFree(g.d_material); g.d_material = nullptr; }
-    if (g.d_cc) { cudaFree(g.d_cc); g.d_cc = nullptr; }
-    if (g.d_R) { cudaFree(g.d_R); g.d_R = nullptr; }
-    if (g.d_D) { cudaFree(g.d_D); g.d_D = nullptr; }
+    if (g.d_nested_fft_work) { free_gpu(g.d_nested_fft_work); g.d_nested_fft_work = nullptr; }
+    if (g.d_nested_grid_shared) { free_gpu(g.d_nested_grid_shared); g.d_nested_grid_shared = nullptr; }
+    if (g.d_schur_input) { free_gpu(g.d_schur_input); g.d_schur_input = nullptr; }
+    if (g.d_schur_corr) { free_gpu(g.d_schur_corr); g.d_schur_corr = nullptr; }
+    if (g.d_nested_tmp2) { free_gpu(g.d_nested_tmp2); g.d_nested_tmp2 = nullptr; }
+    if (g.d_nested_tmp1) { free_gpu(g.d_nested_tmp1); g.d_nested_tmp1 = nullptr; }
+    if (g.d_lanier_tmp) { free_gpu(g.d_lanier_tmp); g.d_lanier_tmp = nullptr; }
+    if (g.d_result) { free_gpu(g.d_result); g.d_result = nullptr; }
+    if (g.d_arg) { free_gpu(g.d_arg); g.d_arg = nullptr; }
+    if (g.d_position) { free_gpu(g.d_position); g.d_position = nullptr; }
+    if (g.d_material) { free_gpu(g.d_material); g.d_material = nullptr; }
+    if (g.d_cc) { free_gpu(g.d_cc); g.d_cc = nullptr; }
+    if (g.d_R) { free_gpu(g.d_R); g.d_R = nullptr; }
+    if (g.d_D) { free_gpu(g.d_D); g.d_D = nullptr; }
 
     g = Context{};
 }
@@ -885,7 +886,7 @@ int createPlans()
 int executeMixedSurfaceForward()
 {
     const size_t bytes = g.gridComplexCount * sizeof(cuDoubleComplex);
-    if (failCuda(cudaMemcpy(g.d_gridR,g.d_grid,bytes,cudaMemcpyDeviceToDevice),
+    if (failCuda(copy_gpu_to_gpu(g.d_gridR, g.d_grid, bytes),
                  "copy grid for surface transform")) return -1;
 
     if (failCufft(cufftExecZ2Z(g.planXY,
@@ -1017,7 +1018,7 @@ static int matvecInitCommon(const AddaCudaMatVecConfig *cfg,
     /* CUDA 11.8: cudaSetDevice() selects the device but does not necessarily
      * create the primary context immediately.  Force runtime/context creation
      * before any sizeable ADDA allocation. */
-    if (failCuda(cudaFree(nullptr),"CUDA 11.8 context initialization (cudaFree(0))")) {
+    if (failCuda(free_gpu(nullptr),"CUDA 11.8 context initialization (free_gpu(0))")) {
         freeContext();
         return -1;
     }
@@ -1057,21 +1058,21 @@ static int matvecInitCommon(const AddaCudaMatVecConfig *cfg,
     }
 
 #define CUDA_ALLOC(ptr,count,type,label) \
-    do { if (failCuda(cudaMalloc(reinterpret_cast<void**>(&(ptr)),(count)*sizeof(type)),label)) { freeContext(); return -1; } } while (0)
+    do { if (failCuda(allocate_gpu(reinterpret_cast<void**>(&(ptr)),(count)*sizeof(type)),label)) { freeContext(); return -1; } } while (0)
 
     /* Reserve the single shared cuFFT work area before the large ADDA arrays. */
     if (slice_fft && g.fftWorkSize != 0) {
-        if (failCuda(cudaMalloc(&g.d_fftWork,g.fftWorkSize),"cudaMalloc(shared slice cuFFT workspace)")) { freeContext(); return -1; }
+        if (failCuda(allocate_gpu(&g.d_fftWork,g.fftWorkSize),"allocate_gpu(shared slice cuFFT workspace)")) { freeContext(); return -1; }
         if (failCufft(cufftSetWorkArea(g.planZ,g.d_fftWork),"cufftSetWorkArea(slice Z)") ||
             failCufft(cufftSetWorkArea(g.planXY,g.d_fftWork),"cufftSetWorkArea(slice XY)")) { freeContext(); return -1; }
     }
 
-    CUDA_ALLOC(g.d_D,g.dComplexCount,cuDoubleComplex,"cudaMalloc(Dmatrix)");
-    if (cfg->surface) CUDA_ALLOC(g.d_R,g.rComplexCount,cuDoubleComplex,"cudaMalloc(Rmatrix)");
-    CUDA_ALLOC(g.d_material,cfg->ndip,unsigned char,"cudaMalloc(material)");
-    CUDA_ALLOC(g.d_position,cfg->nrows,unsigned short,"cudaMalloc(position)");
-    CUDA_ALLOC(g.d_arg,cfg->nrows,cuDoubleComplex,"cudaMalloc(argvec/iterative xvec)");
-    CUDA_ALLOC(g.d_result,cfg->nrows,cuDoubleComplex,"cudaMalloc(resultvec/iterative rvec)");
+    CUDA_ALLOC(g.d_D,g.dComplexCount,cuDoubleComplex,"allocate_gpu(Dmatrix)");
+    if (cfg->surface) CUDA_ALLOC(g.d_R,g.rComplexCount,cuDoubleComplex,"allocate_gpu(Rmatrix)");
+    CUDA_ALLOC(g.d_material,cfg->ndip,unsigned char,"allocate_gpu(material)");
+    CUDA_ALLOC(g.d_position,cfg->nrows,unsigned short,"allocate_gpu(position)");
+    CUDA_ALLOC(g.d_arg,cfg->nrows,cuDoubleComplex,"allocate_gpu(argvec/iterative xvec)");
+    CUDA_ALLOC(g.d_result,cfg->nrows,cuDoubleComplex,"allocate_gpu(resultvec/iterative rvec)");
 #ifdef ADDA_CUDA_SINGLE_BACKEND
     g.reduceCapacity=(cfg->nrows<ADDA_FP64_REDUCTION_CHUNK) ? cfg->nrows : ADDA_FP64_REDUCTION_CHUNK;
     if (g.reduceCapacity==0) {
@@ -1080,29 +1081,29 @@ static int matvecInitCommon(const AddaCudaMatVecConfig *cfg,
         return -1;
     }
     CUDA_ALLOC(g.d_reduce_a,g.reduceCapacity,AddaCudaDoubleComplex,
-               "cudaMalloc(FP64 reduction scratch A)");
+               "allocate_gpu(FP64 reduction scratch A)");
     CUDA_ALLOC(g.d_reduce_b,g.reduceCapacity,AddaCudaDoubleComplex,
-               "cudaMalloc(FP64 reduction scratch B)");
+               "allocate_gpu(FP64 reduction scratch B)");
 #endif
     if (slice_fft) {
-        CUDA_ALLOC(g.d_slice,g.sliceComplexCount,cuDoubleComplex,"cudaMalloc(slice Z workspace)");
-        CUDA_ALLOC(g.d_plane,g.planeComplexCount,cuDoubleComplex,"cudaMalloc(slice XY plane workspace)");
+        CUDA_ALLOC(g.d_slice,g.sliceComplexCount,cuDoubleComplex,"allocate_gpu(slice Z workspace)");
+        CUDA_ALLOC(g.d_plane,g.planeComplexCount,cuDoubleComplex,"allocate_gpu(slice XY plane workspace)");
     } else {
-        CUDA_ALLOC(g.d_grid,g.gridComplexCount,cuDoubleComplex,"cudaMalloc(full FFT grid)");
-        if (cfg->surface) CUDA_ALLOC(g.d_gridR,g.gridComplexCount,cuDoubleComplex,"cudaMalloc(surface FFT grid)");
+        CUDA_ALLOC(g.d_grid,g.gridComplexCount,cuDoubleComplex,"allocate_gpu(full FFT grid)");
+        if (cfg->surface) CUDA_ALLOC(g.d_gridR,g.gridComplexCount,cuDoubleComplex,"allocate_gpu(surface FFT grid)");
     }
 #undef CUDA_ALLOC
     updateExplicitPeak();
 
-    if (failCuda(cudaMemcpy(g.d_D,Dmatrix,g.dComplexCount*sizeof(cuDoubleComplex),cudaMemcpyHostToDevice),
+    if (failCuda(copy_cpu_to_gpu(g.d_D, Dmatrix, g.dComplexCount*sizeof(cuDoubleComplex)),
                  "upload Dmatrix") ||
-        failCuda(cudaMemcpy(g.d_material,material,cfg->ndip*sizeof(unsigned char),cudaMemcpyHostToDevice),
+        failCuda(copy_cpu_to_gpu(g.d_material, material, cfg->ndip*sizeof(unsigned char)),
                  "upload material") ||
-        failCuda(cudaMemcpy(g.d_position,position,cfg->nrows*sizeof(unsigned short),cudaMemcpyHostToDevice),
+        failCuda(copy_cpu_to_gpu(g.d_position, position, cfg->nrows*sizeof(unsigned short)),
                  "upload position")) {
         freeContext(); return -1;
     }
-    if (cfg->surface && failCuda(cudaMemcpy(g.d_R,Rmatrix,g.rComplexCount*sizeof(cuDoubleComplex),cudaMemcpyHostToDevice),
+    if (cfg->surface && failCuda(copy_cpu_to_gpu(g.d_R, Rmatrix, g.rComplexCount*sizeof(cuDoubleComplex)),
                                  "upload Rmatrix")) {
         freeContext(); return -1;
     }
@@ -1224,14 +1225,14 @@ extern "C" int adda_cuda_matvec_update_cc(const void *cc_sqrt, size_t complex_co
         return -1;
     }
     if (complex_count > g.ccCapacity) {
-        if (g.d_cc) cudaFree(g.d_cc);
+        if (g.d_cc) free_gpu(g.d_cc);
         g.d_cc = nullptr;
-        if (failCuda(cudaMalloc(reinterpret_cast<void**>(&g.d_cc),complex_count*sizeof(cuDoubleComplex)),
-                     "cudaMalloc(cc_sqrt)")) return -1;
+        if (failCuda(allocate_gpu(reinterpret_cast<void**>(&g.d_cc),complex_count*sizeof(cuDoubleComplex)),
+                     "allocate_gpu(cc_sqrt)")) return -1;
         g.ccCapacity = complex_count;
         updateExplicitPeak();
     }
-    return failCuda(cudaMemcpy(g.d_cc,cc_sqrt,complex_count*sizeof(cuDoubleComplex),cudaMemcpyHostToDevice),
+    return failCuda(copy_cpu_to_gpu(g.d_cc, cc_sqrt, complex_count*sizeof(cuDoubleComplex)),
                     "upload cc_sqrt");
 }
 
@@ -1240,7 +1241,7 @@ int matvecGpuCoreSlice(const cuDoubleComplex *d_arg, cuDoubleComplex *d_result, 
                        double *inprod, double *elapsed_ms)
 {
     if (failCuda(cudaEventRecord(g.matvec_start,0),"cudaEventRecord(slice matvec start)") ||
-        failCuda(cudaMemset(g.d_slice,0,g.sliceComplexCount*sizeof(cuDoubleComplex)),
+        failCuda(gpu_memset(g.d_slice,0,g.sliceComplexCount*sizeof(cuDoubleComplex)),
                  "clear CUDA slice Z workspace")) return -1;
     const int threads=256;
     const unsigned int dipBlocks=static_cast<unsigned int>((g.cfg.ndip+threads-1)/threads);
@@ -1310,7 +1311,7 @@ int matvecGpuCore(const cuDoubleComplex *d_arg, cuDoubleComplex *d_result, int h
     if (g.slice_fft) return matvecGpuCoreSlice(d_arg,d_result,her,inprod,elapsed_ms);
     const size_t gridBytes = g.gridComplexCount*sizeof(cuDoubleComplex);
     if (failCuda(cudaEventRecord(g.matvec_start,0),"cudaEventRecord(matvec start)") ||
-        failCuda(cudaMemset(g.d_grid,0,gridBytes),"clear CUDA FFT grid")) return -1;
+        failCuda(gpu_memset(g.d_grid,0,gridBytes),"clear CUDA FFT grid")) return -1;
 
     const int threads = 256;
     const unsigned int dipBlocks = static_cast<unsigned int>((g.cfg.ndip + threads - 1)/threads);
@@ -1367,9 +1368,9 @@ int matvecGpuCore(const cuDoubleComplex *d_arg, cuDoubleComplex *d_result, int h
 static void lanierReleaseNoFail()
 {
     if(g.planLanier3d){cufftDestroy(g.planLanier3d);g.planLanier3d=0;}
-    if(g.d_lanier_coeff){cudaFree(g.d_lanier_coeff);g.d_lanier_coeff=nullptr;}
-    if(g.d_lanier_grid){cudaFree(g.d_lanier_grid);g.d_lanier_grid=nullptr;}
-    if(g.d_lanier_tmp){cudaFree(g.d_lanier_tmp);g.d_lanier_tmp=nullptr;}
+    if(g.d_lanier_coeff){free_gpu(g.d_lanier_coeff);g.d_lanier_coeff=nullptr;}
+    if(g.d_lanier_grid){free_gpu(g.d_lanier_grid);g.d_lanier_grid=nullptr;}
+    if(g.d_lanier_tmp){free_gpu(g.d_lanier_tmp);g.d_lanier_tmp=nullptr;}
     g.lanier_nx=g.lanier_ny=g.lanier_nz=g.lanierN=0;
     g.lanier_rx=g.lanier_ry=g.lanier_rz=g.lanierNred=0;
     g.lanierGridComplexCount=g.lanierCoeffComplexCount=0;
@@ -1383,19 +1384,19 @@ static void nestedReleaseNoFail()
     for(int ns=0;ns<LANIER_NESTED_MAX_SLOTS;ns++) {
         NestedLanierState &st=g.nested[ns];
         if(st.plan){cufftDestroy(st.plan);st.plan=0;}
-        if(st.coeff){cudaFree(st.coeff);st.coeff=nullptr;}
+        if(st.coeff){free_gpu(st.coeff);st.coeff=nullptr;}
         st=NestedLanierState{};
     }
-    if(g.d_nested_fft_work){cudaFree(g.d_nested_fft_work);g.d_nested_fft_work=nullptr;}
-    if(g.d_nested_grid_shared){cudaFree(g.d_nested_grid_shared);g.d_nested_grid_shared=nullptr;}
+    if(g.d_nested_fft_work){free_gpu(g.d_nested_fft_work);g.d_nested_fft_work=nullptr;}
+    if(g.d_nested_grid_shared){free_gpu(g.d_nested_grid_shared);g.d_nested_grid_shared=nullptr;}
     g.nestedFftWorkCapacity=0;
     g.nestedGridCapacity=0;
-    if(g.d_schur_input){cudaFree(g.d_schur_input);g.d_schur_input=nullptr;}
-    if(g.d_schur_corr){cudaFree(g.d_schur_corr);g.d_schur_corr=nullptr;}
-    if(g.d_nested_tmp2){cudaFree(g.d_nested_tmp2);g.d_nested_tmp2=nullptr;}
-    if(g.d_nested_tmp1){cudaFree(g.d_nested_tmp1);g.d_nested_tmp1=nullptr;}
+    if(g.d_schur_input){free_gpu(g.d_schur_input);g.d_schur_input=nullptr;}
+    if(g.d_schur_corr){free_gpu(g.d_schur_corr);g.d_schur_corr=nullptr;}
+    if(g.d_nested_tmp2){free_gpu(g.d_nested_tmp2);g.d_nested_tmp2=nullptr;}
+    if(g.d_nested_tmp1){free_gpu(g.d_nested_tmp1);g.d_nested_tmp1=nullptr;}
     /* d_lanier_tmp is shared as the compact P*v scratch in nested mode. */
-    if(g.d_lanier_tmp){cudaFree(g.d_lanier_tmp);g.d_lanier_tmp=nullptr;}
+    if(g.d_lanier_tmp){free_gpu(g.d_lanier_tmp);g.d_lanier_tmp=nullptr;}
     g.nested_count=0;g.nested_initialized=false;
 }
 
@@ -1408,7 +1409,7 @@ static int lanierApplyDeviceMode(const cuDoubleComplex *src,cuDoubleComplex *dst
     if(full_mode && (g.d_cc==nullptr || g.d_material==nullptr)){
         setError("Lanier full requires cc_sqrt and material on the GPU"); return -1;
     }
-    if(failCuda(cudaMemset(g.d_lanier_grid,0,g.lanierGridComplexCount*sizeof(cuDoubleComplex)),
+    if(failCuda(gpu_memset(g.d_lanier_grid,0,g.lanierGridComplexCount*sizeof(cuDoubleComplex)),
                 full_mode ? "clear Lanier full grid" : "clear Lanier reference grid")) return -1;
     const int threads=256;
     const unsigned int db=static_cast<unsigned int>((g.cfg.ndip+threads-1)/threads);
@@ -1465,9 +1466,9 @@ static int nestedEnsureSharedGrid(size_t complex_count)
     /* Release the smaller buffer first. During initialization no zone FFT is
      * executing, and avoiding old+new coexistence preserves the low-memory
      * purpose of this implementation. */
-    if(g.d_nested_grid_shared){cudaFree(g.d_nested_grid_shared);g.d_nested_grid_shared=nullptr;g.nestedGridCapacity=0;}
-    if(failCuda(cudaMalloc(reinterpret_cast<void**>(&replacement),complex_count*sizeof(cuDoubleComplex)),
-                "cudaMalloc(Lanier multizone shared FFT grid)"))return -1;
+    if(g.d_nested_grid_shared){free_gpu(g.d_nested_grid_shared);g.d_nested_grid_shared=nullptr;g.nestedGridCapacity=0;}
+    if(failCuda(allocate_gpu(reinterpret_cast<void**>(&replacement),complex_count*sizeof(cuDoubleComplex)),
+                "allocate_gpu(Lanier multizone shared FFT grid)"))return -1;
     g.d_nested_grid_shared=replacement;
     g.nestedGridCapacity=complex_count;
     return 0;
@@ -1477,9 +1478,9 @@ static int nestedEnsureSharedFftWork(size_t bytes)
 {
     if(bytes>g.nestedFftWorkCapacity || (bytes>0 && g.d_nested_fft_work==nullptr)) {
         void *replacement=nullptr;
-        if(g.d_nested_fft_work){cudaFree(g.d_nested_fft_work);g.d_nested_fft_work=nullptr;g.nestedFftWorkCapacity=0;}
-        if(bytes>0 && failCuda(cudaMalloc(&replacement,bytes),
-                               "cudaMalloc(Lanier multizone shared cuFFT workspace)"))return -1;
+        if(g.d_nested_fft_work){free_gpu(g.d_nested_fft_work);g.d_nested_fft_work=nullptr;g.nestedFftWorkCapacity=0;}
+        if(bytes>0 && failCuda(allocate_gpu(&replacement,bytes),
+                               "allocate_gpu(Lanier multizone shared cuFFT workspace)"))return -1;
         g.d_nested_fft_work=replacement;
         g.nestedFftWorkCapacity=bytes;
     }
@@ -1502,7 +1503,7 @@ static int nestedSlotApplyDevice(NestedLanierState &st,const cuDoubleComplex *sr
         setError("Lanier nested/multizone slot or shared FFT grid is not initialized");return -1;
     }
     cuDoubleComplex *grid=g.d_nested_grid_shared;
-    if(failCuda(cudaMemset(grid,0,st.gridComplexCount*sizeof(cuDoubleComplex)),
+    if(failCuda(gpu_memset(grid,0,st.gridComplexCount*sizeof(cuDoubleComplex)),
                 "clear Lanier multizone shared FFT grid"))return -1;
     const int threads=256;
     const unsigned int db=static_cast<unsigned int>((g.cfg.ndip+threads-1)/threads);
@@ -1533,7 +1534,7 @@ static int nestedApplyDevice(const cuDoubleComplex *src,cuDoubleComplex *dst)
     const cuDoubleComplex *input=src;
     const size_t bytes=g.cfg.nrows*sizeof(cuDoubleComplex);
     if(src==dst){
-        if(failCuda(cudaMemcpy(g.d_nested_tmp1,src,bytes,cudaMemcpyDeviceToDevice),
+        if(failCuda(copy_gpu_to_gpu(g.d_nested_tmp1, src, bytes),
                     "preserve Lanier nested in-place input"))return -1;
         input=g.d_nested_tmp1;
     }
@@ -1569,9 +1570,9 @@ static int schwarzApplyDevice(const cuDoubleComplex *src,cuDoubleComplex *dst)
     const size_t bytes=g.cfg.nrows*sizeof(cuDoubleComplex);
     /* tmp1 is the evolving residual. Copy before clearing dst so in-place
      * application (src==dst) remains valid. */
-    if(failCuda(cudaMemcpy(g.d_nested_tmp1,src,bytes,cudaMemcpyDeviceToDevice),
+    if(failCuda(copy_gpu_to_gpu(g.d_nested_tmp1, src, bytes),
                 "initialize Lanier Schwarz residual"))return -1;
-    if(failCuda(cudaMemset(dst,0,bytes),"clear Lanier Schwarz accumulated correction"))return -1;
+    if(failCuda(gpu_memset(dst,0,bytes),"clear Lanier Schwarz accumulated correction"))return -1;
 
     const int threads=256;
     const unsigned int blocks=static_cast<unsigned int>((g.cfg.nrows+threads-1)/threads);
@@ -1601,7 +1602,7 @@ static int schwarzMatvecRightDevice(const cuDoubleComplex *src,cuDoubleComplex *
      * A*(P_MS*src), which is finally copied back to dst. */
     if(schwarzApplyDevice(src,dst))return -1;
     if(matvecGpuCore(dst,g.d_nested_tmp1,0,inprod,nullptr))return -1;
-    return failCuda(cudaMemcpy(dst,g.d_nested_tmp1,g.cfg.nrows*sizeof(cuDoubleComplex),cudaMemcpyDeviceToDevice),
+    return failCuda(copy_gpu_to_gpu(dst, g.d_nested_tmp1, g.cfg.nrows*sizeof(cuDoubleComplex)),
                     "copy Lanier Schwarz right-preconditioned MatVec result");
 }
 
@@ -1612,7 +1613,7 @@ static int schwarzAxpyDevice(cuDoubleComplex *dst,const cuDoubleComplex *src,cuD
         setError("Lanier multizone Schwarz preconditioner is not initialized");return -1;
     }
     const size_t bytes=g.cfg.nrows*sizeof(cuDoubleComplex);
-    if(failCuda(cudaMemcpy(g.d_nested_tmp1,src,bytes,cudaMemcpyDeviceToDevice),
+    if(failCuda(copy_gpu_to_gpu(g.d_nested_tmp1, src, bytes),
                 "initialize Lanier Schwarz axpy residual"))return -1;
     const int threads=256;
     const unsigned int blocks=static_cast<unsigned int>((g.cfg.nrows+threads-1)/threads);
@@ -1645,9 +1646,9 @@ static int schwarzReverseApplyDevice(const cuDoubleComplex *src,cuDoubleComplex 
     }
     const double beta=schwarzReverseGlobalBeta();
     const size_t bytes=g.cfg.nrows*sizeof(cuDoubleComplex);
-    if(failCuda(cudaMemcpy(g.d_nested_tmp1,src,bytes,cudaMemcpyDeviceToDevice),
+    if(failCuda(copy_gpu_to_gpu(g.d_nested_tmp1, src, bytes),
                 "initialize Lanier reverse Schwarz residual"))return -1;
-    if(failCuda(cudaMemset(dst,0,bytes),"clear Lanier reverse Schwarz accumulated correction"))return -1;
+    if(failCuda(gpu_memset(dst,0,bytes),"clear Lanier reverse Schwarz accumulated correction"))return -1;
 
     const int threads=256;
     const unsigned int blocks=static_cast<unsigned int>((g.cfg.nrows+threads-1)/threads);
@@ -1681,7 +1682,7 @@ static int schwarzReverseMatvecRightDevice(const cuDoubleComplex *src,cuDoubleCo
 {
     if(schwarzReverseApplyDevice(src,dst))return -1;
     if(matvecGpuCore(dst,g.d_nested_tmp1,0,inprod,nullptr))return -1;
-    return failCuda(cudaMemcpy(dst,g.d_nested_tmp1,g.cfg.nrows*sizeof(cuDoubleComplex),cudaMemcpyDeviceToDevice),
+    return failCuda(copy_gpu_to_gpu(dst, g.d_nested_tmp1, g.cfg.nrows*sizeof(cuDoubleComplex)),
                     "copy Lanier reverse Schwarz right-preconditioned MatVec result");
 }
 
@@ -1693,7 +1694,7 @@ static int schwarzReverseAxpyDevice(cuDoubleComplex *dst,const cuDoubleComplex *
     }
     const double beta=schwarzReverseGlobalBeta();
     const size_t bytes=g.cfg.nrows*sizeof(cuDoubleComplex);
-    if(failCuda(cudaMemcpy(g.d_nested_tmp1,src,bytes,cudaMemcpyDeviceToDevice),
+    if(failCuda(copy_gpu_to_gpu(g.d_nested_tmp1, src, bytes),
                 "initialize Lanier reverse Schwarz axpy residual"))return -1;
     const int threads=256;
     const unsigned int blocks=static_cast<unsigned int>((g.cfg.nrows+threads-1)/threads);
@@ -1760,11 +1761,11 @@ static int schurEnsureScratch()
     if(g.d_schur_corr!=nullptr && g.d_schur_input!=nullptr)return 0;
     const size_t bytes=g.cfg.nrows*sizeof(cuDoubleComplex);
     if(g.d_schur_corr==nullptr &&
-       failCuda(cudaMalloc(reinterpret_cast<void**>(&g.d_schur_corr),bytes),
-                "cudaMalloc(Lanier multizone Schur correction scratch)"))return -1;
+       failCuda(allocate_gpu(reinterpret_cast<void**>(&g.d_schur_corr),bytes),
+                "allocate_gpu(Lanier multizone Schur correction scratch)"))return -1;
     if(g.d_schur_input==nullptr &&
-       failCuda(cudaMalloc(reinterpret_cast<void**>(&g.d_schur_input),bytes),
-                "cudaMalloc(Lanier multizone Schur input scratch)"))return -1;
+       failCuda(allocate_gpu(reinterpret_cast<void**>(&g.d_schur_input),bytes),
+                "allocate_gpu(Lanier multizone Schur input scratch)"))return -1;
     updateExplicitPeak();
     return 0;
 }
@@ -1781,7 +1782,7 @@ static int schurCopyProjected(const cuDoubleComplex *src,cuDoubleComplex *dst,
                               int active_material,const char *label)
 {
     const size_t bytes=g.cfg.nrows*sizeof(cuDoubleComplex);
-    if(failCuda(cudaMemcpy(dst,src,bytes,cudaMemcpyDeviceToDevice),label))return -1;
+    if(failCuda(copy_gpu_to_gpu(dst, src, bytes),label))return -1;
     return schurProjectInPlace(dst,active_material,"Lanier Schur material projection");
 }
 
@@ -1824,11 +1825,11 @@ static int schurApplyDevice(const cuDoubleComplex *src,cuDoubleComplex *dst)
     const size_t bytes=g.cfg.nrows*sizeof(cuDoubleComplex);
     const cuDoubleComplex *input=src;
     if(src==dst){
-        if(failCuda(cudaMemcpy(g.d_schur_input,src,bytes,cudaMemcpyDeviceToDevice),
+        if(failCuda(copy_gpu_to_gpu(g.d_schur_input, src, bytes),
                     "preserve Lanier Schur in-place input"))return -1;
         input=g.d_schur_input;
     }
-    if(failCuda(cudaMemset(dst,0,bytes),"clear Lanier Schur LDU accumulator"))return -1;
+    if(failCuda(gpu_memset(dst,0,bytes),"clear Lanier Schur LDU accumulator"))return -1;
 
     const int threads=256;
     const unsigned int blocks=static_cast<unsigned int>((g.cfg.nrows+threads-1)/threads);
@@ -1844,7 +1845,7 @@ static int schurApplyDevice(const cuDoubleComplex *src,cuDoubleComplex *dst)
         if(schurCopyProjected(dst,g.d_nested_tmp1,g.nested[ns-1].active_material,
                               "copy Lanier Schur previous forward zone"))return -1;
         if(matvecGpuCore(g.d_nested_tmp1,g.d_nested_tmp2,0,nullptr,nullptr))return -1;
-        if(failCuda(cudaMemcpy(g.d_nested_tmp1,input,bytes,cudaMemcpyDeviceToDevice),
+        if(failCuda(copy_gpu_to_gpu(g.d_nested_tmp1, input, bytes),
                     "restore Lanier Schur forward rhs"))return -1;
         adda_kernel_qmrIncrem01Kernel(blocks,threads,g.d_nested_tmp1,g.d_nested_tmp2,minus_one,g.cfg.nrows);
         if(launchChecked("Lanier Schur forward reduced rhs"))return -1;
@@ -1870,7 +1871,7 @@ static int schurMatvecRightDevice(const cuDoubleComplex *src,cuDoubleComplex *ds
 {
     if(schurApplyDevice(src,dst))return -1;
     if(matvecGpuCore(dst,g.d_nested_tmp1,0,inprod,nullptr))return -1;
-    return failCuda(cudaMemcpy(dst,g.d_nested_tmp1,g.cfg.nrows*sizeof(cuDoubleComplex),cudaMemcpyDeviceToDevice),
+    return failCuda(copy_gpu_to_gpu(dst, g.d_nested_tmp1, g.cfg.nrows*sizeof(cuDoubleComplex)),
                     "copy Lanier Schur right-preconditioned MatVec result");
 }
 
@@ -1905,9 +1906,9 @@ static int schwarzSymApplyDevice(const cuDoubleComplex *src,cuDoubleComplex *dst
         setError("Lanier multizone symmetric Schwarz preconditioner is not initialized");return -1;
     }
     const size_t bytes=g.cfg.nrows*sizeof(cuDoubleComplex);
-    if(failCuda(cudaMemcpy(g.d_nested_tmp1,src,bytes,cudaMemcpyDeviceToDevice),
+    if(failCuda(copy_gpu_to_gpu(g.d_nested_tmp1, src, bytes),
                 "initialize Lanier symmetric Schwarz residual"))return -1;
-    if(failCuda(cudaMemset(dst,0,bytes),"clear Lanier symmetric Schwarz accumulated correction"))return -1;
+    if(failCuda(gpu_memset(dst,0,bytes),"clear Lanier symmetric Schwarz accumulated correction"))return -1;
 
     const int threads=256;
     const unsigned int blocks=static_cast<unsigned int>((g.cfg.nrows+threads-1)/threads);
@@ -1940,7 +1941,7 @@ static int schwarzSymMatvecRightDevice(const cuDoubleComplex *src,cuDoubleComple
 {
     if(schwarzSymApplyDevice(src,dst))return -1;
     if(matvecGpuCore(dst,g.d_nested_tmp1,0,inprod,nullptr))return -1;
-    return failCuda(cudaMemcpy(dst,g.d_nested_tmp1,g.cfg.nrows*sizeof(cuDoubleComplex),cudaMemcpyDeviceToDevice),
+    return failCuda(copy_gpu_to_gpu(dst, g.d_nested_tmp1, g.cfg.nrows*sizeof(cuDoubleComplex)),
                     "copy Lanier symmetric Schwarz right-preconditioned MatVec result");
 }
 
@@ -1951,7 +1952,7 @@ static int schwarzSymAxpyDevice(cuDoubleComplex *dst,const cuDoubleComplex *src,
         setError("Lanier multizone symmetric Schwarz preconditioner is not initialized");return -1;
     }
     const size_t bytes=g.cfg.nrows*sizeof(cuDoubleComplex);
-    if(failCuda(cudaMemcpy(g.d_nested_tmp1,src,bytes,cudaMemcpyDeviceToDevice),
+    if(failCuda(copy_gpu_to_gpu(g.d_nested_tmp1, src, bytes),
                 "initialize Lanier symmetric Schwarz axpy residual"))return -1;
 
     const int threads=256;
@@ -2074,13 +2075,13 @@ extern "C" int adda_cuda_lanier_init(size_t nx,size_t ny,size_t nz,
     if(dims[0]<0||dims[1]<0||dims[2]<0||dist<0){lanierReleaseNoFail();return -1;}
     if(failCufft(cufftPlanMany(&g.planLanier3d,3,dims,nullptr,1,dist,nullptr,1,dist,CUFFT_Z2Z,3),
                  "cufftPlanMany(Lanier reference batch=3)")){lanierReleaseNoFail();return -1;}
-    if(failCuda(cudaMalloc(reinterpret_cast<void**>(&g.d_lanier_tmp),g.cfg.nrows*sizeof(cuDoubleComplex)),
-                "cudaMalloc(Lanier compact workspace)")){lanierReleaseNoFail();return -1;}
-    if(failCuda(cudaMalloc(reinterpret_cast<void**>(&g.d_lanier_grid),threeN*sizeof(cuDoubleComplex)),
-                "cudaMalloc(Lanier box FFT grid)")){lanierReleaseNoFail();return -1;}
-    if(failCuda(cudaMalloc(reinterpret_cast<void**>(&g.d_lanier_coeff),sixNred*sizeof(cuDoubleComplex)),
-                "cudaMalloc(Lanier reduced inverse coefficients)")){lanierReleaseNoFail();return -1;}
-    if(failCuda(cudaMemcpy(g.d_lanier_coeff,inverse6_reduced,sixNred*sizeof(cuDoubleComplex),cudaMemcpyHostToDevice),
+    if(failCuda(allocate_gpu(reinterpret_cast<void**>(&g.d_lanier_tmp),g.cfg.nrows*sizeof(cuDoubleComplex)),
+                "allocate_gpu(Lanier compact workspace)")){lanierReleaseNoFail();return -1;}
+    if(failCuda(allocate_gpu(reinterpret_cast<void**>(&g.d_lanier_grid),threeN*sizeof(cuDoubleComplex)),
+                "allocate_gpu(Lanier box FFT grid)")){lanierReleaseNoFail();return -1;}
+    if(failCuda(allocate_gpu(reinterpret_cast<void**>(&g.d_lanier_coeff),sixNred*sizeof(cuDoubleComplex)),
+                "allocate_gpu(Lanier reduced inverse coefficients)")){lanierReleaseNoFail();return -1;}
+    if(failCuda(copy_cpu_to_gpu(g.d_lanier_coeff, inverse6_reduced, sixNred*sizeof(cuDoubleComplex)),
                 "upload Lanier reduced inverse coefficients")){lanierReleaseNoFail();return -1;}
     g.lanier_initialized=true;updateExplicitPeak();return 0;
 }
@@ -2089,9 +2090,9 @@ extern "C" int adda_cuda_lanier_release(void)
 {
     g_error[0]='\0';
     if(g.planLanier3d){if(failCufft(cufftDestroy(g.planLanier3d),"cufftDestroy(Lanier reference)"))return -1;g.planLanier3d=0;}
-    if(g.d_lanier_coeff){if(failCuda(cudaFree(g.d_lanier_coeff),"cudaFree(Lanier coefficients)"))return -1;g.d_lanier_coeff=nullptr;}
-    if(g.d_lanier_grid){if(failCuda(cudaFree(g.d_lanier_grid),"cudaFree(Lanier FFT grid)"))return -1;g.d_lanier_grid=nullptr;}
-    if(g.d_lanier_tmp){if(failCuda(cudaFree(g.d_lanier_tmp),"cudaFree(Lanier compact workspace)"))return -1;g.d_lanier_tmp=nullptr;}
+    if(g.d_lanier_coeff){if(failCuda(free_gpu(g.d_lanier_coeff),"free_gpu(Lanier coefficients)"))return -1;g.d_lanier_coeff=nullptr;}
+    if(g.d_lanier_grid){if(failCuda(free_gpu(g.d_lanier_grid),"free_gpu(Lanier FFT grid)"))return -1;g.d_lanier_grid=nullptr;}
+    if(g.d_lanier_tmp){if(failCuda(free_gpu(g.d_lanier_tmp),"free_gpu(Lanier compact workspace)"))return -1;g.d_lanier_tmp=nullptr;}
     g.lanier_nx=g.lanier_ny=g.lanier_nz=g.lanierN=0;
     g.lanier_rx=g.lanier_ry=g.lanier_rz=g.lanierNred=0;
     g.lanierGridComplexCount=g.lanierCoeffComplexCount=0;g.lanier_initialized=false;
@@ -2251,16 +2252,16 @@ extern "C" int adda_cuda_lanier_nested_init_slot(int slot,int active_material,
     if(g.d_nested_fft_work!=nullptr &&
        failCufft(cufftSetWorkArea(st.plan,g.d_nested_fft_work),
                  "cufftSetWorkArea(Lanier multizone zone plan)")){nestedReleaseNoFail();return -1;}
-    if(failCuda(cudaMalloc(reinterpret_cast<void**>(&st.coeff),sixNred*sizeof(cuDoubleComplex)),
-                "cudaMalloc(Lanier nested coefficients)")){nestedReleaseNoFail();return -1;}
-    if(failCuda(cudaMemcpy(st.coeff,inverse6_reduced,sixNred*sizeof(cuDoubleComplex),cudaMemcpyHostToDevice),
+    if(failCuda(allocate_gpu(reinterpret_cast<void**>(&st.coeff),sixNred*sizeof(cuDoubleComplex)),
+                "allocate_gpu(Lanier nested coefficients)")){nestedReleaseNoFail();return -1;}
+    if(failCuda(copy_cpu_to_gpu(st.coeff, inverse6_reduced, sixNred*sizeof(cuDoubleComplex)),
                 "upload Lanier nested coefficients")){nestedReleaseNoFail();return -1;}
-    if(g.d_lanier_tmp==nullptr && failCuda(cudaMalloc(reinterpret_cast<void**>(&g.d_lanier_tmp),g.cfg.nrows*sizeof(cuDoubleComplex)),
-                                           "cudaMalloc(Lanier nested compact scratch)")){nestedReleaseNoFail();return -1;}
-    if(g.d_nested_tmp1==nullptr && failCuda(cudaMalloc(reinterpret_cast<void**>(&g.d_nested_tmp1),g.cfg.nrows*sizeof(cuDoubleComplex)),
-                                            "cudaMalloc(Lanier nested input scratch)")){nestedReleaseNoFail();return -1;}
-    if(g.d_nested_tmp2==nullptr && failCuda(cudaMalloc(reinterpret_cast<void**>(&g.d_nested_tmp2),g.cfg.nrows*sizeof(cuDoubleComplex)),
-                                            "cudaMalloc(Lanier nested accumulation scratch)")){nestedReleaseNoFail();return -1;}
+    if(g.d_lanier_tmp==nullptr && failCuda(allocate_gpu(reinterpret_cast<void**>(&g.d_lanier_tmp),g.cfg.nrows*sizeof(cuDoubleComplex)),
+                                           "allocate_gpu(Lanier nested compact scratch)")){nestedReleaseNoFail();return -1;}
+    if(g.d_nested_tmp1==nullptr && failCuda(allocate_gpu(reinterpret_cast<void**>(&g.d_nested_tmp1),g.cfg.nrows*sizeof(cuDoubleComplex)),
+                                            "allocate_gpu(Lanier nested input scratch)")){nestedReleaseNoFail();return -1;}
+    if(g.d_nested_tmp2==nullptr && failCuda(allocate_gpu(reinterpret_cast<void**>(&g.d_nested_tmp2),g.cfg.nrows*sizeof(cuDoubleComplex)),
+                                            "allocate_gpu(Lanier nested accumulation scratch)")){nestedReleaseNoFail();return -1;}
     st.initialized=true;
     g.nested_initialized=(g.nested_count>=2);
     updateExplicitPeak();return 0;
@@ -2438,10 +2439,10 @@ extern "C" int adda_cuda_matvec_execute(const void *argvec, void *resultvec, int
     }
 
     const size_t vectorBytes = g.cfg.nrows*sizeof(cuDoubleComplex);
-    if (failCuda(cudaMemcpy(g.d_arg,argvec,vectorBytes,cudaMemcpyHostToDevice),
+    if (failCuda(copy_cpu_to_gpu(g.d_arg, argvec, vectorBytes),
                  "upload MatVec argument")) return -1;
     if (matvecGpuCore(g.d_arg,g.d_result,her,inprod,elapsed_ms)) return -1;
-    return failCuda(cudaMemcpy(resultvec,g.d_result,vectorBytes,cudaMemcpyDeviceToHost),
+    return failCuda(copy_gpu_to_cpu(resultvec, g.d_result, vectorBytes),
                     "download MatVec result");
 }
 
@@ -2492,7 +2493,7 @@ static int iterInitListCommon(const void * const *host_ids,size_t count)
     const size_t extra_count=count-2; /* x/r reuse d_arg/d_result */
     if (extra_count != g.iter_extra_capacity) {
         if (g.d_iter_extra) {
-            if (failCuda(cudaFree(g.d_iter_extra),"cudaFree(previous iterative extra vectors)")) return -1;
+            if (failCuda(free_gpu(g.d_iter_extra),"free_gpu(previous iterative extra vectors)")) return -1;
         }
         g.d_iter_extra=nullptr;
         g.iter_extra_capacity=0;
@@ -2501,9 +2502,9 @@ static int iterInitListCommon(const void * const *host_ids,size_t count)
             setError("overflow while allocating CUDA iterative vectors");
             return -1;
         }
-        if (total != 0 && failCuda(cudaMalloc(reinterpret_cast<void**>(&g.d_iter_extra),
+        if (total != 0 && failCuda(allocate_gpu(reinterpret_cast<void**>(&g.d_iter_extra),
                                                total*sizeof(cuDoubleComplex)),
-                                   "cudaMalloc(exact iterative extra vectors)")) return -1;
+                                   "allocate_gpu(exact iterative extra vectors)")) return -1;
         g.iter_extra_capacity=extra_count;
         updateExplicitPeak();
     }
@@ -2547,7 +2548,7 @@ extern "C" int adda_cuda_iter_upload_all(void)
     const size_t bytes=g.cfg.nrows*sizeof(cuDoubleComplex);
     for (size_t i=0; i<g.iter_count; ++i) {
         if (g.iter_host[i] == nullptr) continue;
-        if (failCuda(cudaMemcpy(g.iter_device[i],g.iter_host[i],bytes,cudaMemcpyHostToDevice),
+        if (failCuda(copy_cpu_to_gpu(g.iter_device[i], g.iter_host[i], bytes),
                      "upload iterative vector")) return -1;
     }
     return 0;
@@ -2560,8 +2561,7 @@ extern "C" int adda_cuda_iter_download_all(void)
     const size_t bytes=g.cfg.nrows*sizeof(cuDoubleComplex);
     for (size_t i=0; i<g.iter_count; ++i) {
         if (g.iter_host[i] == nullptr) continue;
-        if (failCuda(cudaMemcpy(const_cast<void*>(g.iter_host[i]),g.iter_device[i],bytes,
-                                cudaMemcpyDeviceToHost),"download iterative vector")) return -1;
+        if (failCuda(copy_gpu_to_cpu(const_cast<void*>(g.iter_host[i]), g.iter_device[i], bytes),"download iterative vector")) return -1;
     }
     return 0;
 }
@@ -2576,7 +2576,7 @@ extern "C" int adda_cuda_iter_upload_one(const void *id)
     const size_t bytes=g.cfg.nrows*sizeof(cuDoubleComplex);
     for (size_t i=0; i<g.iter_count; ++i) {
         if (g.iter_host[i] == id) {
-            return failCuda(cudaMemcpy(g.iter_device[i],id,bytes,cudaMemcpyHostToDevice),
+            return failCuda(copy_cpu_to_gpu(g.iter_device[i], id, bytes),
                             "upload one iterative vector");
         }
     }
@@ -2594,7 +2594,7 @@ extern "C" int adda_cuda_iter_download_one(const void *id)
     const size_t bytes=g.cfg.nrows*sizeof(cuDoubleComplex);
     for (size_t i=0; i<g.iter_count; ++i) {
         if (g.iter_host[i] == id) {
-            return failCuda(cudaMemcpy(const_cast<void*>(id),g.iter_device[i],bytes,cudaMemcpyDeviceToHost),
+            return failCuda(copy_gpu_to_cpu(const_cast<void*>(id), g.iter_device[i], bytes),
                             "download one iterative vector");
         }
     }
@@ -2637,7 +2637,7 @@ extern "C" int adda_cuda_iter_release(void)
     }
 
     if (g.d_iter_extra) {
-        if (failCuda(cudaFree(g.d_iter_extra),"cudaFree(iterative extra vectors)")) return -1;
+        if (failCuda(free_gpu(g.d_iter_extra),"free_gpu(iterative extra vectors)")) return -1;
         g.d_iter_extra=nullptr;
     }
     g.iter_extra_capacity=0;
@@ -2861,30 +2861,30 @@ extern "C" int adda_cuda_cross_sections_reduce(const void *pvec,const void *einc
     unsigned char *dm=nullptr;
     double *dc=nullptr,*dpartial=nullptr,*dresult=nullptr;
     int status=0;
-    if(failCuda(cudaMalloc(reinterpret_cast<void**>(&dp),bytes),
-                "cross-section cudaMalloc(pvec)"))status=-1;
+    if(failCuda(allocate_gpu(reinterpret_cast<void**>(&dp),bytes),
+                "cross-section allocate_gpu(pvec)"))status=-1;
     if(!status && mode!=0 &&
-       failCuda(cudaMalloc(reinterpret_cast<void**>(&de),bytes),
-                "cross-section cudaMalloc(Einc)"))status=-1;
+       failCuda(allocate_gpu(reinterpret_cast<void**>(&de),bytes),
+                "cross-section allocate_gpu(Einc)"))status=-1;
     if(!status && mode==0 &&
-       (failCuda(cudaMalloc(reinterpret_cast<void**>(&dm),ndip),
-                 "cross-section cudaMalloc(material)") ||
-        failCuda(cudaMalloc(reinterpret_cast<void**>(&dc),3*nmat*sizeof(double)),
-                 "cross-section cudaMalloc(coefficients)")))status=-1;
+       (failCuda(allocate_gpu(reinterpret_cast<void**>(&dm),ndip),
+                 "cross-section allocate_gpu(material)") ||
+        failCuda(allocate_gpu(reinterpret_cast<void**>(&dc),3*nmat*sizeof(double)),
+                 "cross-section allocate_gpu(coefficients)")))status=-1;
     if(!status &&
-       (failCuda(cudaMalloc(reinterpret_cast<void**>(&dpartial),nblocks*sizeof(double)),
-                 "cross-section cudaMalloc(partials)") ||
-        failCuda(cudaMalloc(reinterpret_cast<void**>(&dresult),sizeof(double)),
-                 "cross-section cudaMalloc(result)")))status=-1;
-    if(!status && failCuda(cudaMemcpy(dp,pvec,bytes,cudaMemcpyHostToDevice),
+       (failCuda(allocate_gpu(reinterpret_cast<void**>(&dpartial),nblocks*sizeof(double)),
+                 "cross-section allocate_gpu(partials)") ||
+        failCuda(allocate_gpu(reinterpret_cast<void**>(&dresult),sizeof(double)),
+                 "cross-section allocate_gpu(result)")))status=-1;
+    if(!status && failCuda(copy_cpu_to_gpu(dp, pvec, bytes),
                            "cross-section upload pvec"))status=-1;
     if(!status && mode!=0 &&
-       failCuda(cudaMemcpy(de,einc,bytes,cudaMemcpyHostToDevice),
+       failCuda(copy_cpu_to_gpu(de, einc, bytes),
                 "cross-section upload Einc"))status=-1;
     if(!status && mode==0 &&
-       (failCuda(cudaMemcpy(dm,material,ndip,cudaMemcpyHostToDevice),
+       (failCuda(copy_cpu_to_gpu(dm, material, ndip),
                  "cross-section upload material") ||
-        failCuda(cudaMemcpy(dc,coeffs,3*nmat*sizeof(double),cudaMemcpyHostToDevice),
+        failCuda(copy_cpu_to_gpu(dc, coeffs, 3*nmat*sizeof(double)),
                  "cross-section upload coefficients")))status=-1;
     if(!status){
         adda_kernel_crossSectionPartial(static_cast<unsigned int>(nblocks),256,
@@ -2898,15 +2898,14 @@ extern "C" int adda_cuda_cross_sections_reduce(const void *pvec,const void *einc
            failCuda(cudaDeviceSynchronize(),"cross-section reduction synchronization"))
             status=-1;
     }
-    if(!status && failCuda(cudaMemcpy(sum_out,dresult,sizeof(double),
-                                    cudaMemcpyDeviceToHost),
+    if(!status && failCuda(copy_gpu_to_cpu(sum_out, dresult, sizeof(double)),
                            "cross-section download result"))status=-1;
-    if(dresult)cudaFree(dresult);
-    if(dpartial)cudaFree(dpartial);
-    if(dc)cudaFree(dc);
-    if(dm)cudaFree(dm);
-    if(de)cudaFree(de);
-    if(dp)cudaFree(dp);
+    if(dresult)free_gpu(dresult);
+    if(dpartial)free_gpu(dpartial);
+    if(dc)free_gpu(dc);
+    if(dm)free_gpu(dm);
+    if(de)free_gpu(de);
+    if(dp)free_gpu(dp);
     return status;
 }
 
@@ -2943,7 +2942,7 @@ extern "C" int adda_cuda_green_nloc_spatial(size_t nx,size_t ny,size_t nz,
         setError("Nonlocal Green CUDA spatial buffer overflow");return -1;
     }
     cuDoubleComplex *d_spatial=nullptr;
-    if(failCuda(cudaMalloc(reinterpret_cast<void**>(&d_spatial),bytes),
+    if(failCuda(allocate_gpu(reinterpret_cast<void**>(&d_spatial),bytes),
                 "nonlocal Green cudaMalloc"))return -1;
     int rc=0;
     const size_t sites=n/6;
@@ -2954,11 +2953,10 @@ extern "C" int adda_cuda_green_nloc_spatial(size_t nx,size_t ny,size_t nz,
     if(launchChecked("nonlocal Green spatial kernel") ||
        failCuda(cudaDeviceSynchronize(),"nonlocal Green spatial sync"))
         rc=-1;
-    if(!rc && failCuda(cudaMemcpy(spatial_green_out,d_spatial,bytes,
-                                  cudaMemcpyDeviceToHost),
+    if(!rc && failCuda(copy_gpu_to_cpu(spatial_green_out, d_spatial, bytes),
                        "nonlocal Green spatial download"))
         rc=-1;
-    cudaFree(d_spatial);
+    free_gpu(d_spatial);
     return rc;
 }
 
@@ -2988,7 +2986,7 @@ extern "C" int adda_cuda_green_point_spatial(size_t nx,size_t ny,size_t nz,
         setError("Green spatial point-dipole count/bytes overflow");return -1;
     }
     cuDoubleComplex *d_spatial=nullptr;
-    if(failCuda(cudaMalloc(reinterpret_cast<void**>(&d_spatial),bytes),
+    if(failCuda(allocate_gpu(reinterpret_cast<void**>(&d_spatial),bytes),
                 "Green spatial cudaMalloc")) return -1;
     int rc=0;
     const size_t sites=n/6;
@@ -2998,10 +2996,9 @@ extern "C" int adda_cuda_green_point_spatial(size_t nx,size_t ny,size_t nz,
     if(launchChecked("Green spatial point-dipole kernel") ||
        failCuda(cudaDeviceSynchronize(),"Green spatial point-dipole sync"))
         rc=-1;
-    if(!rc && failCuda(cudaMemcpy(spatial_green_out,d_spatial,bytes,
-                                  cudaMemcpyDeviceToHost),"Green spatial download"))
+    if(!rc && failCuda(copy_gpu_to_cpu(spatial_green_out, d_spatial, bytes),"Green spatial download"))
         rc=-1;
-    cudaFree(d_spatial);
+    free_gpu(d_spatial);
     return rc;
 }
 
@@ -3036,14 +3033,14 @@ extern "C" int adda_cuda_green_fft_reduced(const void *spatial_green,
     cuDoubleComplex *d_spatial=nullptr,*d_grid=nullptr,*d_spectral=nullptr;
     cufftHandle plan=0;
     int rc=0;
-    if(failCuda(cudaMalloc(reinterpret_cast<void**>(&d_spatial),bytes),
-                "Green cudaMalloc(spatial)") ||
-       failCuda(cudaMalloc(reinterpret_cast<void**>(&d_grid),n*sizeof(cuDoubleComplex)),
-                "Green cudaMalloc(full grid)") ||
-       failCuda(cudaMalloc(reinterpret_cast<void**>(&d_spectral),
+    if(failCuda(allocate_gpu(reinterpret_cast<void**>(&d_spatial),bytes),
+                "Green allocate_gpu(spatial)") ||
+       failCuda(allocate_gpu(reinterpret_cast<void**>(&d_grid),n*sizeof(cuDoubleComplex)),
+                "Green allocate_gpu(full grid)") ||
+       failCuda(allocate_gpu(reinterpret_cast<void**>(&d_spectral),
                            outputCount*sizeof(cuDoubleComplex)),
-                "Green cudaMalloc(spectral)"))rc=-1;
-    if(!rc && failCuda(cudaMemcpy(d_spatial,spatial_green,bytes,cudaMemcpyHostToDevice),
+                "Green allocate_gpu(spectral)"))rc=-1;
+    if(!rc && failCuda(copy_cpu_to_gpu(d_spatial, spatial_green, bytes),
                             "Green upload spatial tensor"))rc=-1;
     if(!rc && failCufft(cufftPlan3d(&plan,static_cast<int>(nz),
                                     static_cast<int>(ny),static_cast<int>(nx),
@@ -3063,13 +3060,11 @@ extern "C" int adda_cuda_green_fft_reduced(const void *spatial_green,
         }
     }
     if(!rc && failCuda(cudaDeviceSynchronize(),"Green FFT synchronize"))rc=-1;
-    if(!rc && failCuda(cudaMemcpy(spectral_green,d_spectral,
-                                  outputCount*sizeof(cuDoubleComplex),
-                                  cudaMemcpyDeviceToHost),"Green spectral download"))rc=-1;
+    if(!rc && failCuda(copy_gpu_to_cpu(spectral_green, d_spectral, outputCount*sizeof(cuDoubleComplex)),"Green spectral download"))rc=-1;
     if(plan)cufftDestroy(plan);
-    if(d_spectral)cudaFree(d_spectral);
-    if(d_grid)cudaFree(d_grid);
-    if(d_spatial)cudaFree(d_spatial);
+    if(d_spectral)free_gpu(d_spectral);
+    if(d_grid)free_gpu(d_grid);
+    if(d_spatial)free_gpu(d_spatial);
     return rc;
 }
 
@@ -3119,12 +3114,12 @@ extern "C" int adda_cuda_green_point_fft_reduced(size_t nx,size_t ny,size_t nz,
     cuDoubleComplex *d_spatial=nullptr,*d_grid=nullptr,*d_spectral=nullptr;
     cufftHandle plan=0;
     int rc=0;
-    if(failCuda(cudaMalloc(reinterpret_cast<void**>(&d_spatial),spatialBytes),
-                "fused Green cudaMalloc(spatial)") ||
-       failCuda(cudaMalloc(reinterpret_cast<void**>(&d_grid),fullBytes),
-                "fused Green cudaMalloc(FFT grid)") ||
-       failCuda(cudaMalloc(reinterpret_cast<void**>(&d_spectral),spectralBytes),
-                "fused Green cudaMalloc(spectrum)"))rc=-1;
+    if(failCuda(allocate_gpu(reinterpret_cast<void**>(&d_spatial),spatialBytes),
+                "fused Green allocate_gpu(spatial)") ||
+       failCuda(allocate_gpu(reinterpret_cast<void**>(&d_grid),fullBytes),
+                "fused Green allocate_gpu(FFT grid)") ||
+       failCuda(allocate_gpu(reinterpret_cast<void**>(&d_spectral),spectralBytes),
+                "fused Green allocate_gpu(spectrum)"))rc=-1;
     if(!rc && failCufft(cufftPlan3d(&plan,static_cast<int>(nz),
                                     static_cast<int>(ny),static_cast<int>(nx),
                                     CUFFT_Z2Z),"fused Green cufftPlan3d"))rc=-1;
@@ -3154,13 +3149,12 @@ extern "C" int adda_cuda_green_point_fft_reduced(size_t nx,size_t ny,size_t nz,
     }
     if(!rc && failCuda(cudaDeviceSynchronize(),
                        "fused Green FFT synchronization"))rc=-1;
-    if(!rc && failCuda(cudaMemcpy(spectral_green_out,d_spectral,spectralBytes,
-                                  cudaMemcpyDeviceToHost),
+    if(!rc && failCuda(copy_gpu_to_cpu(spectral_green_out, d_spectral, spectralBytes),
                        "fused Green spectral download"))rc=-1;
     if(plan)cufftDestroy(plan);
-    if(d_spectral)cudaFree(d_spectral);
-    if(d_grid)cudaFree(d_grid);
-    if(d_spatial)cudaFree(d_spatial);
+    if(d_spectral)free_gpu(d_spectral);
+    if(d_grid)free_gpu(d_grid);
+    if(d_spatial)free_gpu(d_spatial);
     return rc;
 }
 
@@ -3212,12 +3206,12 @@ extern "C" int adda_cuda_green_nloc_fft_reduced(size_t nx,size_t ny,size_t nz,
     cuDoubleComplex *d_spatial=nullptr,*d_grid=nullptr,*d_spectral=nullptr;
     cufftHandle plan=0;
     int rc=0;
-    if(failCuda(cudaMalloc(reinterpret_cast<void**>(&d_spatial),spatialBytes),
-                "fused nonlocal Green cudaMalloc(spatial)") ||
-       failCuda(cudaMalloc(reinterpret_cast<void**>(&d_grid),fullBytes),
-                "fused nonlocal Green cudaMalloc(FFT grid)") ||
-       failCuda(cudaMalloc(reinterpret_cast<void**>(&d_spectral),spectralBytes),
-                "fused nonlocal Green cudaMalloc(spectrum)"))rc=-1;
+    if(failCuda(allocate_gpu(reinterpret_cast<void**>(&d_spatial),spatialBytes),
+                "fused nonlocal Green allocate_gpu(spatial)") ||
+       failCuda(allocate_gpu(reinterpret_cast<void**>(&d_grid),fullBytes),
+                "fused nonlocal Green allocate_gpu(FFT grid)") ||
+       failCuda(allocate_gpu(reinterpret_cast<void**>(&d_spectral),spectralBytes),
+                "fused nonlocal Green allocate_gpu(spectrum)"))rc=-1;
     if(!rc && failCufft(cufftPlan3d(&plan,static_cast<int>(nz),
                                     static_cast<int>(ny),static_cast<int>(nx),
                                     CUFFT_Z2Z),"fused nonlocal Green cufftPlan3d"))rc=-1;
@@ -3247,13 +3241,12 @@ extern "C" int adda_cuda_green_nloc_fft_reduced(size_t nx,size_t ny,size_t nz,
     }
     if(!rc && failCuda(cudaDeviceSynchronize(),
                        "fused nonlocal Green FFT synchronization"))rc=-1;
-    if(!rc && failCuda(cudaMemcpy(spectral_green_out,d_spectral,spectralBytes,
-                                  cudaMemcpyDeviceToHost),
+    if(!rc && failCuda(copy_gpu_to_cpu(spectral_green_out, d_spectral, spectralBytes),
                        "fused nonlocal Green spectral download"))rc=-1;
     if(plan)cufftDestroy(plan);
-    if(d_spectral)cudaFree(d_spectral);
-    if(d_grid)cudaFree(d_grid);
-    if(d_spatial)cudaFree(d_spatial);
+    if(d_spectral)free_gpu(d_spectral);
+    if(d_grid)free_gpu(d_grid);
+    if(d_spatial)free_gpu(d_spatial);
     return rc;
 }
 
@@ -3281,12 +3274,11 @@ extern "C" int adda_cuda_incident_plane_wave(const double *coords_xyz,size_t ndi
     double *d_coords=nullptr;
     cuDoubleComplex *d_out=nullptr;
     int status=0;
-    if(failCuda(cudaMalloc(reinterpret_cast<void**>(&d_coords),3*ndip*sizeof(double)),
-                "cudaMalloc(illumination coordinates)") ||
-       failCuda(cudaMalloc(reinterpret_cast<void**>(&d_out),3*ndip*sizeof(cuDoubleComplex)),
-                "cudaMalloc(illumination output)"))status=-1;
-    if(!status && failCuda(cudaMemcpy(d_coords,coords_xyz,3*ndip*sizeof(double),
-                                     cudaMemcpyHostToDevice),
+    if(failCuda(allocate_gpu(reinterpret_cast<void**>(&d_coords),3*ndip*sizeof(double)),
+                "allocate_gpu(illumination coordinates)") ||
+       failCuda(allocate_gpu(reinterpret_cast<void**>(&d_out),3*ndip*sizeof(cuDoubleComplex)),
+                "allocate_gpu(illumination output)"))status=-1;
+    if(!status && failCuda(copy_cpu_to_gpu(d_coords, coords_xyz, 3*ndip*sizeof(double)),
                            "cudaMemcpy(illumination coordinates)"))status=-1;
     if(!status){
         const unsigned int blocks=static_cast<unsigned int>((ndip+255)/256);
@@ -3297,11 +3289,10 @@ extern "C" int adda_cuda_incident_plane_wave(const double *coords_xyz,size_t ndi
         if(launchChecked("incident plane-wave kernel") ||
            failCuda(cudaDeviceSynchronize(),"incident plane-wave sync"))status=-1;
     }
-    if(!status && failCuda(cudaMemcpy(out_xyz_complex,d_out,
-                                     3*ndip*sizeof(cuDoubleComplex),cudaMemcpyDeviceToHost),
+    if(!status && failCuda(copy_gpu_to_cpu(out_xyz_complex, d_out, 3*ndip*sizeof(cuDoubleComplex)),
                            "cudaMemcpy(illumination output)"))status=-1;
-    if(d_out) cudaFree(d_out);
-    if(d_coords) cudaFree(d_coords);
+    if(d_out) free_gpu(d_out);
+    if(d_coords) free_gpu(d_coords);
     return status;
 }
 
@@ -3323,19 +3314,17 @@ extern "C" int adda_cuda_farfield_begin(const void *pvec,const unsigned short *p
     if (groupCount>FARFIELD_MAX_GROUPS) groupCount=FARFIELD_MAX_GROUPS;
     ff.groups=static_cast<unsigned int>(groupCount);
 #define FF_ALLOC(ptr,count,type,label) \
-    do { if (failCuda(cudaMalloc(reinterpret_cast<void**>(&(ptr)),(count)*sizeof(type)),label)) { farfieldReleaseNoFail(); return -1; } } while(0)
-    FF_ALLOC(ff.d_pvec,3*ndip,cuDoubleComplex,"farfield cudaMalloc(pvec)");
-    FF_ALLOC(ff.d_position,3*ndip,unsigned short,"farfield cudaMalloc(position)");
-    FF_ALLOC(ff.d_directions,3*FARFIELD_ANGLES_PER_TILE,double,"farfield cudaMalloc(directions)");
+    do { if (failCuda(allocate_gpu(reinterpret_cast<void**>(&(ptr)),(count)*sizeof(type)),label)) { farfieldReleaseNoFail(); return -1; } } while(0)
+    FF_ALLOC(ff.d_pvec,3*ndip,cuDoubleComplex,"farfield allocate_gpu(pvec)");
+    FF_ALLOC(ff.d_position,3*ndip,unsigned short,"farfield allocate_gpu(position)");
+    FF_ALLOC(ff.d_directions,3*FARFIELD_ANGLES_PER_TILE,double,"farfield allocate_gpu(directions)");
     FF_ALLOC(ff.d_partials,3*FARFIELD_ANGLES_PER_TILE*FARFIELD_MAX_GROUPS,
-             cuDoubleComplex,"farfield cudaMalloc(partial sums)");
+             cuDoubleComplex,"farfield allocate_gpu(partial sums)");
     FF_ALLOC(ff.d_output,3*FARFIELD_ANGLES_PER_TILE,cuDoubleComplex,
-             "farfield cudaMalloc(output tile)");
+             "farfield allocate_gpu(output tile)");
 #undef FF_ALLOC
-    if (failCuda(cudaMemcpy(ff.d_pvec,pvec,3*ndip*sizeof(cuDoubleComplex),
-                            cudaMemcpyHostToDevice),"farfield upload(pvec)") ||
-        failCuda(cudaMemcpy(ff.d_position,position,3*ndip*sizeof(unsigned short),
-                            cudaMemcpyHostToDevice),"farfield upload(position)")) {
+    if (failCuda(copy_cpu_to_gpu(ff.d_pvec, pvec, 3*ndip*sizeof(cuDoubleComplex)),"farfield upload(pvec)") ||
+        failCuda(copy_cpu_to_gpu(ff.d_position, position, 3*ndip*sizeof(unsigned short)),"farfield upload(position)")) {
         farfieldReleaseNoFail(); return -1;
     }
     ff.initialized=true;
@@ -3373,8 +3362,7 @@ extern "C" int adda_cuda_farfield_eval(const double *directions_xyz,size_t count
                 setError("farfield eval requires finite direction components"); return -1;
             }
         }
-        if (failCuda(cudaMemcpy(ff.d_directions,directions_xyz+3*offset,
-                                3*batch*sizeof(double),cudaMemcpyHostToDevice),
+        if (failCuda(copy_cpu_to_gpu(ff.d_directions, directions_xyz+3*offset, 3*batch*sizeof(double)),
                      "farfield upload(directions tile)")) return -1;
         adda_kernel_farfield_partials(ff.groups,static_cast<unsigned int>(batch),
                                       ff.d_pvec,ff.d_position,ff.ndip,
@@ -3390,8 +3378,7 @@ extern "C" int adda_cuda_farfield_eval(const double *directions_xyz,size_t count
         if (failCuda(cudaDeviceSynchronize(),"farfield CUDA reduction synchronization")) return -1;
         unsigned char *dst=static_cast<unsigned char*>(out_xyz_complex)+
                            (3*offset)*sizeof(cuDoubleComplex);
-        if (failCuda(cudaMemcpy(dst,ff.d_output,3*batch*sizeof(cuDoubleComplex),
-                                cudaMemcpyDeviceToHost),"farfield download(output tile)")) return -1;
+        if (failCuda(copy_gpu_to_cpu(dst, ff.d_output, 3*batch*sizeof(cuDoubleComplex)),"farfield download(output tile)")) return -1;
         offset+=batch;
     }
     return 0;
@@ -3438,25 +3425,25 @@ extern "C" int adda_cuda_radiation_force(const void *pvec,const void *einc,
     cuDoubleComplex *dp=nullptr,*de=nullptr;
     double *dc=nullptr,*dper=nullptr,*dfrp=nullptr,*dtot=nullptr;
     int status=0;
-    if(failCuda(cudaMalloc(reinterpret_cast<void**>(&dp),complex_bytes),
-                "radiation force cudaMalloc(pvec)") ||
-       failCuda(cudaMalloc(reinterpret_cast<void**>(&de),complex_bytes),
-                "radiation force cudaMalloc(Einc)") ||
-       failCuda(cudaMalloc(reinterpret_cast<void**>(&dc),coord_bytes),
-                "radiation force cudaMalloc(coordinates)") ||
-       failCuda(cudaMalloc(reinterpret_cast<void**>(&dper),partial_bytes),
-                "radiation force cudaMalloc(Finc/Fsca per dipole)") ||
-       failCuda(cudaMalloc(reinterpret_cast<void**>(&dtot),6*sizeof(double)),
-                "radiation force cudaMalloc(total force)"))status=-1;
+    if(failCuda(allocate_gpu(reinterpret_cast<void**>(&dp),complex_bytes),
+                "radiation force allocate_gpu(pvec)") ||
+       failCuda(allocate_gpu(reinterpret_cast<void**>(&de),complex_bytes),
+                "radiation force allocate_gpu(Einc)") ||
+       failCuda(allocate_gpu(reinterpret_cast<void**>(&dc),coord_bytes),
+                "radiation force allocate_gpu(coordinates)") ||
+       failCuda(allocate_gpu(reinterpret_cast<void**>(&dper),partial_bytes),
+                "radiation force allocate_gpu(Finc/Fsca per dipole)") ||
+       failCuda(allocate_gpu(reinterpret_cast<void**>(&dtot),6*sizeof(double)),
+                "radiation force allocate_gpu(total force)"))status=-1;
     if(!status && frp_xyz &&
-       failCuda(cudaMalloc(reinterpret_cast<void**>(&dfrp),coord_bytes),
-                "radiation force cudaMalloc(force per dipole)"))status=-1;
+       failCuda(allocate_gpu(reinterpret_cast<void**>(&dfrp),coord_bytes),
+                "radiation force allocate_gpu(force per dipole)"))status=-1;
     if(!status &&
-       (failCuda(cudaMemcpy(dp,pvec,complex_bytes,cudaMemcpyHostToDevice),
+       (failCuda(copy_cpu_to_gpu(dp, pvec, complex_bytes),
                  "radiation force upload(pvec)") ||
-        failCuda(cudaMemcpy(de,einc,complex_bytes,cudaMemcpyHostToDevice),
+        failCuda(copy_cpu_to_gpu(de, einc, complex_bytes),
                  "radiation force upload(Einc)") ||
-        failCuda(cudaMemcpy(dc,coords_xyz,coord_bytes,cudaMemcpyHostToDevice),
+        failCuda(copy_cpu_to_gpu(dc, coords_xyz, coord_bytes),
                  "radiation force upload(coordinates)")))status=-1;
     if(!status){
         adda_kernel_radiationForcePairs(static_cast<unsigned int>(ndip),256,dp,de,dc,ndip,
@@ -3471,10 +3458,10 @@ extern "C" int adda_cuda_radiation_force(const void *pvec,const void *einc,
     }
     double totals[6]={0.0,0.0,0.0,0.0,0.0,0.0};
     if(!status &&
-       failCuda(cudaMemcpy(totals,dtot,6*sizeof(double),cudaMemcpyDeviceToHost),
+       failCuda(copy_gpu_to_cpu(totals, dtot, 6*sizeof(double)),
                 "radiation force download(Finc/Fsca totals)"))status=-1;
     if(!status && frp_xyz &&
-       failCuda(cudaMemcpy(frp_xyz,dfrp,coord_bytes,cudaMemcpyDeviceToHost),
+       failCuda(copy_gpu_to_cpu(frp_xyz, dfrp, coord_bytes),
                 "radiation force download(Frp)"))status=-1;
     if(!status){
         for(int c=0;c<3;c++){
@@ -3482,12 +3469,12 @@ extern "C" int adda_cuda_radiation_force(const void *pvec,const void *einc,
             fsca_tot_xyz[c]=totals[3+c];
         }
     }
-    if(dtot)cudaFree(dtot);
-    if(dfrp)cudaFree(dfrp);
-    if(dper)cudaFree(dper);
-    if(dc)cudaFree(dc);
-    if(de)cudaFree(de);
-    if(dp)cudaFree(dp);
+    if(dtot)free_gpu(dtot);
+    if(dfrp)free_gpu(dfrp);
+    if(dper)free_gpu(dper);
+    if(dc)free_gpu(dc);
+    if(de)free_gpu(de);
+    if(dp)free_gpu(dp);
     return status;
 }
 
@@ -3543,16 +3530,16 @@ extern "C" int adda_cuda_incident_gaussian_beam(
     double *d_coords=nullptr,*d_params=nullptr;
     cuDoubleComplex *d_out=nullptr;
     int status=0;
-    if(failCuda(cudaMalloc(reinterpret_cast<void**>(&d_coords),coord_bytes),
-                "cudaMalloc(Gaussian illumination coordinates)") ||
-       failCuda(cudaMalloc(reinterpret_cast<void**>(&d_params),sizeof(params)),
-                "cudaMalloc(Gaussian illumination parameters)") ||
-       failCuda(cudaMalloc(reinterpret_cast<void**>(&d_out),output_bytes),
-                "cudaMalloc(Gaussian illumination output)"))status=-1;
+    if(failCuda(allocate_gpu(reinterpret_cast<void**>(&d_coords),coord_bytes),
+                "allocate_gpu(Gaussian illumination coordinates)") ||
+       failCuda(allocate_gpu(reinterpret_cast<void**>(&d_params),sizeof(params)),
+                "allocate_gpu(Gaussian illumination parameters)") ||
+       failCuda(allocate_gpu(reinterpret_cast<void**>(&d_out),output_bytes),
+                "allocate_gpu(Gaussian illumination output)"))status=-1;
     if(!status &&
-       (failCuda(cudaMemcpy(d_coords,coords_xyz,coord_bytes,cudaMemcpyHostToDevice),
+       (failCuda(copy_cpu_to_gpu(d_coords, coords_xyz, coord_bytes),
                  "cudaMemcpy(Gaussian illumination coordinates H2D)") ||
-        failCuda(cudaMemcpy(d_params,params,sizeof(params),cudaMemcpyHostToDevice),
+        failCuda(copy_cpu_to_gpu(d_params, params, sizeof(params)),
                  "cudaMemcpy(Gaussian illumination parameters H2D)")))status=-1;
     if(!status){
         const unsigned int blocks=static_cast<unsigned int>(1+(ndip-1)/256);
@@ -3561,12 +3548,11 @@ extern "C" int adda_cuda_incident_gaussian_beam(
            failCuda(cudaDeviceSynchronize(),"Gaussian illumination kernel synchronize"))
             status=-1;
     }
-    if(!status && failCuda(cudaMemcpy(out_xyz_complex,d_out,output_bytes,
-                                      cudaMemcpyDeviceToHost),
+    if(!status && failCuda(copy_gpu_to_cpu(out_xyz_complex, d_out, output_bytes),
                            "cudaMemcpy(Gaussian illumination output D2H)"))status=-1;
-    if(d_out)cudaFree(d_out);
-    if(d_params)cudaFree(d_params);
-    if(d_coords)cudaFree(d_coords);
+    if(d_out)free_gpu(d_out);
+    if(d_params)free_gpu(d_params);
+    if(d_coords)free_gpu(d_coords);
     return status;
 }
 

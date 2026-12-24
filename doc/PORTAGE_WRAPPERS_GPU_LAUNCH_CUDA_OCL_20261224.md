@@ -46,3 +46,28 @@ Les journaux ont confirmé le routage CUDA activé pour les deux cas `nloc` et
 `nloc_av`. Les répertoires de résultats temporaires ont été supprimés après
 contrôle.
 
+## Couche commune `gpu_utils.c` — 24 décembre 2026
+
+Les opérations mémoire du backend CUDA (`allocate_gpu`, `free_gpu`,
+`copy_cpu_to_gpu`, `copy_gpu_to_cpu`, `copy_gpu_to_gpu` et `gpu_memset`) sont
+centralisées dans `src/gpu_utils.c`, avec les fonctions de synchronisation,
+d'initialisation et de diagnostic. L'interface C de `src/gpu_utils.h` conserve
+des pointeurs opaques afin de rester utilisable par CUDA et OpenCL.
+
+La branche OpenCL fournit l'attachement explicite d'un `cl_context` et d'une
+`cl_command_queue` via `adda_gpu_opencl_attach`; aucun runtime OpenCL du projet
+`adda-cuda` ne l'appelle encore. Le raccordement du contexte, le portage des
+kernels et la validation numérique contre les sorties Fortran restent donc à
+faire avant de considérer le portage CUDA/OpenCL terminé.
+
+### Contrôles post-migration
+
+- Compilation de `src/gpu_utils.c` en mode CUDA : **PASS**.
+- Compilation de `src/gpu_utils.c` avec `ADDA_GPU_USE_OPENCL` et les en-têtes
+  OpenCL du projet : **PASS**.
+- Validation `tests/validate_nloc_pipeline_cuda.py --quick` en FP64 :
+  `nloc_sphere8` et `nlocav_sphere12`, **2/2 PASS**, erreur normalisée
+  maximale `2.96e-17`.
+- Validation équivalente en FP32 : **2/2 PASS**, erreur normalisée maximale
+  `0.0`.
+

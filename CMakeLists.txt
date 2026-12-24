@@ -380,8 +380,12 @@ if(ADDA_CUDA OR ADDA_CUDA_SINGLE OR ADDA_CUDA_SINGLE_SLICE OR ADDA_CUDA_LOW_MEM_
             set_target_properties(adda_cuda_kernels_single PROPERTIES IMPORTED_LOCATION "${_ADDA_KERNEL_SINGLE_LINK}")
         endif()
 
-        add_library(adda_cuda_backend SHARED src/wrappermatvec_backend.cpp)
-        add_library(adda_cuda_backend_single SHARED src/wrappermatvec_backend.cpp)
+        add_library(adda_cuda_backend SHARED
+            src/wrappermatvec_backend.cpp
+            src/gpu_utils.c)
+        add_library(adda_cuda_backend_single SHARED
+            src/wrappermatvec_backend.cpp
+            src/gpu_utils.c)
         target_compile_definitions(adda_cuda_backend_single PRIVATE ADDA_CUDA_SINGLE_BACKEND)
         target_include_directories(adda_cuda_backend PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
         target_include_directories(adda_cuda_backend_single PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
