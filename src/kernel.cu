@@ -18,6 +18,26 @@ typedef double AddaCudaReal;
 typedef cuDoubleComplex AddaCudaDoubleComplex;
 #endif
 
+/* Keep the wrapper ABI independent from CUDA's triple-chevron launch syntax.
+ * The argument array is also the ABI used by the OpenCL launch backend. */
+template <typename... Args>
+static cudaError_t adda_gpu_launch(dim3 grid, dim3 block,
+                                   const void *kernel, Args&&... args)
+{
+    void *parameters[] = {
+        const_cast<void *>(static_cast<const void *>(&args))...
+    };
+    return cudaLaunchKernel(kernel, grid, block, parameters, 0, 0);
+}
+
+#define ADDA_GPU_LAUNCH_1D(kernel, grid, block, ...) \
+    adda_gpu_launch(dim3((grid), 1, 1), dim3((block), 1, 1), \
+                    reinterpret_cast<const void *>(kernel), __VA_ARGS__)
+
+#define ADDA_GPU_LAUNCH_2D(kernel, grid_x, grid_y, block_x, block_y, ...) \
+    adda_gpu_launch(dim3((grid_x), (grid_y), 1), dim3((block_x), (block_y), 1), \
+                    reinterpret_cast<const void *>(kernel), __VA_ARGS__)
+
 namespace {
 #include "gpu_device_core.h"
 
@@ -591,15 +611,13 @@ void adda_kernel_radiationForcePairs(unsigned int dipoles,unsigned int threads,
                                      double prop_x,double prop_y,double prop_z,
                                      double *per_j_six,double *frp_xyz)
 {
-    radiationForcePairsKernel<<<dipoles,threads>>>(pvec,einc,coords_xyz,ndip,
-                                                   wave_num,prop_x,prop_y,prop_z,
-                                                   per_j_six,frp_xyz);
+    ADDA_GPU_LAUNCH_1D(radiationForcePairsKernel, dipoles, threads, pvec,einc,coords_xyz,ndip, wave_num,prop_x,prop_y,prop_z, per_j_six,frp_xyz);
 }
 void adda_kernel_radiationForceFinish(unsigned int threads,
                                       const double *per_j_six,size_t ndip,
                                       double *totals_six)
 {
-    radiationForceFinishKernel<<<1,threads>>>(per_j_six,ndip,totals_six);
+    ADDA_GPU_LAUNCH_1D(radiationForceFinishKernel, 1, threads, per_j_six,ndip,totals_six);
 }
 void adda_kernel_incidentPlane(unsigned int blocks,unsigned int threads,
                                const double *coords_xyz,size_t ndip,
@@ -608,29 +626,28 @@ void adda_kernel_incidentPlane(unsigned int blocks,unsigned int threads,
                                double ex,double ey,double ez,double wave_num,
                                AddaCudaKernelComplex *out)
 {
-    incidentPlaneKernel<<<blocks,threads>>>(coords_xyz,ndip,cx,cy,cz,
-                                             px,py,pz,ex,ey,ez,wave_num,out);
+    ADDA_GPU_LAUNCH_1D(incidentPlaneKernel, blocks, threads, coords_xyz,ndip,cx,cy,cz, px,py,pz,ex,ey,ez,wave_num,out);
 }
 void adda_kernel_incidentGaussian(unsigned int blocks,unsigned int threads,
                                   const double *coords_xyz,size_t ndip,
                                   const double *params,int model,
                                   AddaCudaKernelComplex *out)
 {
-    incidentGaussianKernel<<<blocks,threads>>>(coords_xyz,ndip,params,model,out);
+    ADDA_GPU_LAUNCH_1D(incidentGaussianKernel, blocks, threads, coords_xyz,ndip,params,model,out);
 }
 void adda_kernel_greenExpand(unsigned int blocks,unsigned int threads,
                              const AddaCudaKernelComplex *spatial,
                              AddaCudaKernelComplex *grid,
                              size_t nx,size_t ny,size_t nz,int component)
 {
-    greenExpandKernel<<<blocks,threads>>>(spatial,grid,nx,ny,nz,component);
+    ADDA_GPU_LAUNCH_1D(greenExpandKernel, blocks, threads, spatial,grid,nx,ny,nz,component);
 }
 void adda_kernel_greenExtract(unsigned int blocks,unsigned int threads,
                               const AddaCudaKernelComplex *grid,
                               AddaCudaKernelComplex *spectral,
                               size_t nx,size_t ny,size_t nz,int component)
 {
-    greenExtractKernel<<<blocks,threads>>>(grid,spectral,nx,ny,nz,component);
+    ADDA_GPU_LAUNCH_1D(greenExtractKernel, blocks, threads, grid,spectral,nx,ny,nz,component);
 }
 void adda_kernel_greenPointSpatial(unsigned int blocks,unsigned int threads,
                                    AddaCudaKernelComplex *spatial,
@@ -638,8 +655,7 @@ void adda_kernel_greenPointSpatial(unsigned int blocks,unsigned int threads,
                                    size_t boxX,size_t boxY,size_t boxZ,
                                    double dsX,double dsY,double dsZ,double wave_num)
 {
-    greenPointSpatialKernel<<<blocks,threads>>>(spatial,nx,ny,nz,boxX,boxY,boxZ,
-                                                dsX,dsY,dsZ,wave_num);
+    ADDA_GPU_LAUNCH_1D(greenPointSpatialKernel, blocks, threads, spatial,nx,ny,nz,boxX,boxY,boxZ, dsX,dsY,dsZ,wave_num);
 }
 void adda_kernel_greenNlocSpatial(unsigned int blocks,unsigned int threads,
                                   AddaCudaKernelComplex *spatial,
@@ -649,9 +665,7 @@ void adda_kernel_greenNlocSpatial(unsigned int blocks,unsigned int threads,
                                   double gridspace,double gaussian_width,
                                   int averageH)
 {
-    greenNlocSpatialKernel<<<blocks,threads>>>(spatial,nx,ny,nz,
-                                                boxX,boxY,boxZ,dsX,dsY,dsZ,
-                                                gridspace,gaussian_width,averageH);
+    ADDA_GPU_LAUNCH_1D(greenNlocSpatialKernel, blocks, threads, spatial,nx,ny,nz, boxX,boxY,boxZ,dsX,dsY,dsZ, gridspace,gaussian_width,averageH);
 }
 void adda_kernel_crossSectionPartial(unsigned int blocks,unsigned int threads,
                                      const AddaCudaKernelComplex *pvec,
@@ -660,134 +674,133 @@ void adda_kernel_crossSectionPartial(unsigned int blocks,unsigned int threads,
                                      const double *coeffs,size_t ndip,
                                      int nmat,int mode,double *partials)
 {
-    crossSectionPartialKernel<<<blocks,threads>>>(pvec,einc,material,coeffs,
-                                                   ndip,nmat,mode,partials);
+    ADDA_GPU_LAUNCH_1D(crossSectionPartialKernel, blocks, threads, pvec,einc,material,coeffs, ndip,nmat,mode,partials);
 }
 void adda_kernel_crossSectionFinish(unsigned int threads,
                                     const double *partials,size_t blocks,
                                     double *result)
 {
-    crossSectionFinishKernel<<<1,threads>>>(partials,blocks,result);
+    ADDA_GPU_LAUNCH_1D(crossSectionFinishKernel, 1, threads, partials,blocks,result);
 }
 void adda_kernel_scatterKernel(unsigned int dipBlocks, unsigned int threads, const AddaCudaKernelComplex *arg, AddaCudaKernelComplex *grid, const unsigned char *material, const unsigned short *position, const AddaCudaKernelComplex *cc, size_t ndip, size_t gridX, size_t gridY, size_t gridN, int her)
 {
-    scatterKernel<<<dipBlocks,threads>>>(arg, grid, material, position, cc, ndip, gridX, gridY, gridN, her);
+    ADDA_GPU_LAUNCH_1D(scatterKernel, dipBlocks, threads, arg, grid, material, position, cc, ndip, gridX, gridY, gridN, her);
 }
 void adda_kernel_spectralMultiplyKernel(unsigned int dipBlocks, unsigned int threads, AddaCudaKernelComplex *grid, const AddaCudaKernelComplex *gridR, const AddaCudaKernelComplex *D, const AddaCudaKernelComplex *R, size_t gridX, size_t gridY, size_t gridZ, size_t gridN, size_t DsizeY, size_t DsizeZ, size_t RsizeY, int reduced, int transposed, int surface)
 {
-    spectralMultiplyKernel<<<dipBlocks,threads>>>(grid, gridR, D, R, gridX, gridY, gridZ, gridN, DsizeY, DsizeZ, RsizeY, reduced, transposed, surface);
+    ADDA_GPU_LAUNCH_1D(spectralMultiplyKernel, dipBlocks, threads, grid, gridR, D, R, gridX, gridY, gridZ, gridN, DsizeY, DsizeZ, RsizeY, reduced, transposed, surface);
 }
 void adda_kernel_gatherKernel(unsigned int dipBlocks, unsigned int threads, const AddaCudaKernelComplex *arg, AddaCudaKernelComplex *result, const AddaCudaKernelComplex *grid, const unsigned char *material, const unsigned short *position, const AddaCudaKernelComplex *cc, size_t ndip, size_t gridX, size_t gridY, size_t gridN, int her)
 {
-    gatherKernel<<<dipBlocks,threads>>>(arg, result, grid, material, position, cc, ndip, gridX, gridY, gridN, her);
+    ADDA_GPU_LAUNCH_1D(gatherKernel, dipBlocks, threads, arg, result, grid, material, position, cc, ndip, gridX, gridY, gridN, her);
 }
 void adda_kernel_lanierBoxScatterKernel(unsigned int dipBlocks, unsigned int threads, const AddaCudaKernelComplex *arg, AddaCudaKernelComplex *grid, const unsigned short *position, size_t ndip,size_t nx,size_t ny,size_t n)
 {
-    lanierBoxScatterKernel<<<dipBlocks,threads>>>(arg, grid, position, ndip, nx, ny, n);
+    ADDA_GPU_LAUNCH_1D(lanierBoxScatterKernel, dipBlocks, threads, arg, grid, position, ndip, nx, ny, n);
 }
 void adda_kernel_lanierBoxGatherKernel(unsigned int dipBlocks, unsigned int threads, const AddaCudaKernelComplex *grid, AddaCudaKernelComplex *out, const unsigned short *position, size_t ndip,size_t nx,size_t ny,size_t n)
 {
-    lanierBoxGatherKernel<<<dipBlocks,threads>>>(grid, out, position, ndip, nx, ny, n);
+    ADDA_GPU_LAUNCH_1D(lanierBoxGatherKernel, dipBlocks, threads, grid, out, position, ndip, nx, ny, n);
 }
 void adda_kernel_lanierFullBoxScatterKernel(unsigned int dipBlocks, unsigned int threads, const AddaCudaKernelComplex *arg, AddaCudaKernelComplex *grid, const unsigned short *position, const unsigned char *material, const AddaCudaKernelComplex *cc, size_t ndip,size_t nx,size_t ny,size_t n,AddaCudaKernelReal sqrt_dipvol, int active_material,size_t x0,size_t y0,size_t z0)
 {
-    lanierFullBoxScatterKernel<<<dipBlocks,threads>>>(arg, grid, position, material, cc, ndip, nx, ny, n, sqrt_dipvol, active_material, x0, y0, z0);
+    ADDA_GPU_LAUNCH_1D(lanierFullBoxScatterKernel, dipBlocks, threads, arg, grid, position, material, cc, ndip, nx, ny, n, sqrt_dipvol, active_material, x0, y0, z0);
 }
 void adda_kernel_lanierFullBoxGatherKernel(unsigned int dipBlocks, unsigned int threads, const AddaCudaKernelComplex *grid, AddaCudaKernelComplex *out, const unsigned short *position, const unsigned char *material, const AddaCudaKernelComplex *cc, size_t ndip,size_t nx,size_t ny,size_t n,AddaCudaKernelReal sqrt_dipvol, int active_material,size_t x0,size_t y0,size_t z0)
 {
-    lanierFullBoxGatherKernel<<<dipBlocks,threads>>>(grid, out, position, material, cc, ndip, nx, ny, n, sqrt_dipvol, active_material, x0, y0, z0);
+    ADDA_GPU_LAUNCH_1D(lanierFullBoxGatherKernel, dipBlocks, threads, grid, out, position, material, cc, ndip, nx, ny, n, sqrt_dipvol, active_material, x0, y0, z0);
 }
 void adda_kernel_materialProjectionKernel(unsigned int dipBlocks, unsigned int threads, AddaCudaKernelComplex *v,const unsigned char *material, size_t ndip,int active_material)
 {
-    materialProjectionKernel<<<dipBlocks,threads>>>(v, material, ndip, active_material);
+    ADDA_GPU_LAUNCH_1D(materialProjectionKernel, dipBlocks, threads, v, material, ndip, active_material);
 }
 void adda_kernel_lanierReducedMultiplyKernel(unsigned int dipBlocks, unsigned int threads, AddaCudaKernelComplex *grid, const AddaCudaKernelComplex *coef, size_t nx,size_t ny,size_t nz,size_t n, size_t rx,size_t ry,size_t rz,size_t nred)
 {
-    lanierReducedMultiplyKernel<<<dipBlocks,threads>>>(grid, coef, nx, ny, nz, n, rx, ry, rz, nred);
+    ADDA_GPU_LAUNCH_1D(lanierReducedMultiplyKernel, dipBlocks, threads, grid, coef, nx, ny, nz, n, rx, ry, rz, nred);
 }
 void adda_kernel_scatterSliceKernel(unsigned int dipBlocks, unsigned int threads, const AddaCudaKernelComplex *arg, AddaCudaKernelComplex *slice, const unsigned char *material, const unsigned short *position, const AddaCudaKernelComplex *cc, size_t ndip, size_t boxX, size_t boxY, size_t sliceN, int her)
 {
-    scatterSliceKernel<<<dipBlocks,threads>>>(arg, slice, material, position, cc, ndip, boxX, boxY, sliceN, her);
+    ADDA_GPU_LAUNCH_1D(scatterSliceKernel, dipBlocks, threads, arg, slice, material, position, cc, ndip, boxX, boxY, sliceN, her);
 }
 void adda_kernel_sliceToPlaneBatchKernel(unsigned int dipBlocks, unsigned int threads, const AddaCudaKernelComplex *slice, AddaCudaKernelComplex *plane, size_t kz0, size_t activeSlices, size_t boxX, size_t boxY, size_t gridX, size_t boxXY, size_t sliceN, size_t planeN)
 {
-    sliceToPlaneBatchKernel<<<dipBlocks,threads>>>(slice, plane, kz0, activeSlices, boxX, boxY, gridX, boxXY, sliceN, planeN);
+    ADDA_GPU_LAUNCH_1D(sliceToPlaneBatchKernel, dipBlocks, threads, slice, plane, kz0, activeSlices, boxX, boxY, gridX, boxXY, sliceN, planeN);
 }
 void adda_kernel_spectralMultiplySliceBatchKernel(unsigned int dipBlocks, unsigned int threads, AddaCudaKernelComplex *plane, const AddaCudaKernelComplex *D, size_t kz0, size_t activeSlices, size_t gridX, size_t gridY, size_t gridZ, size_t planeN, size_t DsizeX, size_t DsizeY, size_t DsizeZ, int reduced, int transposed, int lowMemGreen)
 {
-    spectralMultiplySliceBatchKernel<<<dipBlocks,threads>>>(plane, D, kz0, activeSlices, gridX, gridY, gridZ, planeN, DsizeX, DsizeY, DsizeZ, reduced, transposed, lowMemGreen);
+    ADDA_GPU_LAUNCH_1D(spectralMultiplySliceBatchKernel, dipBlocks, threads, plane, D, kz0, activeSlices, gridX, gridY, gridZ, planeN, DsizeX, DsizeY, DsizeZ, reduced, transposed, lowMemGreen);
 }
 void adda_kernel_planeToSliceBatchKernel(unsigned int dipBlocks, unsigned int threads, const AddaCudaKernelComplex *plane, AddaCudaKernelComplex *slice, size_t kz0, size_t activeSlices, size_t boxX, size_t gridX, size_t boxXY, size_t sliceN, size_t planeN)
 {
-    planeToSliceBatchKernel<<<dipBlocks,threads>>>(plane, slice, kz0, activeSlices, boxX, gridX, boxXY, sliceN, planeN);
+    ADDA_GPU_LAUNCH_1D(planeToSliceBatchKernel, dipBlocks, threads, plane, slice, kz0, activeSlices, boxX, gridX, boxXY, sliceN, planeN);
 }
 void adda_kernel_gatherSliceKernel(unsigned int dipBlocks, unsigned int threads, const AddaCudaKernelComplex *arg, AddaCudaKernelComplex *result, const AddaCudaKernelComplex *slice, const unsigned char *material, const unsigned short *position, const AddaCudaKernelComplex *cc, size_t ndip, size_t boxX, size_t boxY, size_t sliceN, int her)
 {
-    gatherSliceKernel<<<dipBlocks,threads>>>(arg, result, slice, material, position, cc, ndip, boxX, boxY, sliceN, her);
+    ADDA_GPU_LAUNCH_1D(gatherSliceKernel, dipBlocks, threads, arg, result, slice, material, position, cc, ndip, boxX, boxY, sliceN, her);
 }
 void adda_kernel_qmrMultKernel(unsigned int dipBlocks, unsigned int threads, AddaCudaKernelComplex *a, const AddaCudaKernelComplex *b, AddaCudaKernelComplex c, size_t n)
 {
-    qmrMultKernel<<<dipBlocks,threads>>>(a, b, c, n);
+    ADDA_GPU_LAUNCH_1D(qmrMultKernel, dipBlocks, threads, a, b, c, n);
 }
 void adda_kernel_qmrMultSelfKernel(unsigned int dipBlocks, unsigned int threads, AddaCudaKernelComplex *a, AddaCudaKernelComplex c, size_t n)
 {
-    qmrMultSelfKernel<<<dipBlocks,threads>>>(a, c, n);
+    ADDA_GPU_LAUNCH_1D(qmrMultSelfKernel, dipBlocks, threads, a, c, n);
 }
 void adda_kernel_qmrLinComb1Kernel(unsigned int dipBlocks, unsigned int threads, AddaCudaKernelComplex *a, const AddaCudaKernelComplex *b, const AddaCudaKernelComplex *c, AddaCudaKernelComplex c1, size_t n)
 {
-    qmrLinComb1Kernel<<<dipBlocks,threads>>>(a, b, c, c1, n);
+    ADDA_GPU_LAUNCH_1D(qmrLinComb1Kernel, dipBlocks, threads, a, b, c, c1, n);
 }
 void adda_kernel_qmrLinCombKernel(unsigned int dipBlocks, unsigned int threads, AddaCudaKernelComplex *a, const AddaCudaKernelComplex *b, const AddaCudaKernelComplex *c, AddaCudaKernelComplex c1, AddaCudaKernelComplex c2, size_t n)
 {
-    qmrLinCombKernel<<<dipBlocks,threads>>>(a, b, c, c1, c2, n);
+    ADDA_GPU_LAUNCH_1D(qmrLinCombKernel, dipBlocks, threads, a, b, c, c1, c2, n);
 }
 void adda_kernel_qmrIncrem110Kernel(unsigned int dipBlocks, unsigned int threads, AddaCudaKernelComplex *a, const AddaCudaKernelComplex *b, const AddaCudaKernelComplex *c, AddaCudaKernelComplex c1, AddaCudaKernelComplex c2, size_t n)
 {
-    qmrIncrem110Kernel<<<dipBlocks,threads>>>(a, b, c, c1, c2, n);
+    ADDA_GPU_LAUNCH_1D(qmrIncrem110Kernel, dipBlocks, threads, a, b, c, c1, c2, n);
 }
 void adda_kernel_qmrIncrem111Kernel(unsigned int dipBlocks, unsigned int threads, AddaCudaKernelComplex *a, const AddaCudaKernelComplex *b, const AddaCudaKernelComplex *c, AddaCudaKernelComplex c1, AddaCudaKernelComplex c2, AddaCudaKernelComplex c3, size_t n)
 {
-    qmrIncrem111Kernel<<<dipBlocks,threads>>>(a, b, c, c1, c2, c3, n);
+    ADDA_GPU_LAUNCH_1D(qmrIncrem111Kernel, dipBlocks, threads, a, b, c, c1, c2, c3, n);
 }
 void adda_kernel_qmrIncrem01Kernel(unsigned int dipBlocks, unsigned int threads, AddaCudaKernelComplex *a, const AddaCudaKernelComplex *b, AddaCudaKernelComplex c, size_t n)
 {
-    qmrIncrem01Kernel<<<dipBlocks,threads>>>(a, b, c, n);
+    ADDA_GPU_LAUNCH_1D(qmrIncrem01Kernel, dipBlocks, threads, a, b, c, n);
 }
 void adda_kernel_qmrIncrem11DCKernel(unsigned int dipBlocks, unsigned int threads, AddaCudaKernelComplex *a, const AddaCudaKernelComplex *b, AddaCudaKernelReal c1, AddaCudaKernelComplex c2, size_t n)
 {
-    qmrIncrem11DCKernel<<<dipBlocks,threads>>>(a, b, c1, c2, n);
+    ADDA_GPU_LAUNCH_1D(qmrIncrem11DCKernel, dipBlocks, threads, a, b, c1, c2, n);
 }
 void adda_kernel_iterCopyKernel(unsigned int dipBlocks, unsigned int threads, AddaCudaKernelComplex *a, const AddaCudaKernelComplex *b, size_t n)
 {
-    iterCopyKernel<<<dipBlocks,threads>>>(a, b, n);
+    ADDA_GPU_LAUNCH_1D(iterCopyKernel, dipBlocks, threads, a, b, n);
 }
 void adda_kernel_iterIncrem10Kernel(unsigned int dipBlocks, unsigned int threads, AddaCudaKernelComplex *a, const AddaCudaKernelComplex *b, AddaCudaKernelComplex c, size_t n)
 {
-    iterIncrem10Kernel<<<dipBlocks,threads>>>(a, b, c, n);
+    ADDA_GPU_LAUNCH_1D(iterIncrem10Kernel, dipBlocks, threads, a, b, c, n);
 }
 void adda_kernel_iterIncrem011Kernel(unsigned int dipBlocks, unsigned int threads, AddaCudaKernelComplex *a, const AddaCudaKernelComplex *b, const AddaCudaKernelComplex *c, AddaCudaKernelComplex c1, AddaCudaKernelComplex c2, size_t n)
 {
-    iterIncrem011Kernel<<<dipBlocks,threads>>>(a, b, c, c1, c2, n);
+    ADDA_GPU_LAUNCH_1D(iterIncrem011Kernel, dipBlocks, threads, a, b, c, c1, c2, n);
 }
 void adda_kernel_iterLinComb1ConjKernel(unsigned int dipBlocks, unsigned int threads, AddaCudaKernelComplex *a, const AddaCudaKernelComplex *b, const AddaCudaKernelComplex *c, AddaCudaKernelComplex c1, size_t n)
 {
-    iterLinComb1ConjKernel<<<dipBlocks,threads>>>(a, b, c, c1, n);
+    ADDA_GPU_LAUNCH_1D(iterLinComb1ConjKernel, dipBlocks, threads, a, b, c, c1, n);
 }
 void adda_kernel_iterIncrem110DCConjKernel(unsigned int dipBlocks, unsigned int threads, AddaCudaKernelComplex *a, const AddaCudaKernelComplex *b, const AddaCudaKernelComplex *c, AddaCudaKernelReal c1, AddaCudaKernelComplex c2, size_t n)
 {
-    iterIncrem110DCConjKernel<<<dipBlocks,threads>>>(a, b, c, c1, c2, n);
+    ADDA_GPU_LAUNCH_1D(iterIncrem110DCConjKernel, dipBlocks, threads, a, b, c, c1, c2, n);
 }
 void adda_kernel_iterMultSelfConjKernel(unsigned int dipBlocks, unsigned int threads, AddaCudaKernelComplex *a, AddaCudaKernelReal c, size_t n)
 {
-    iterMultSelfConjKernel<<<dipBlocks,threads>>>(a, c, n);
+    ADDA_GPU_LAUNCH_1D(iterMultSelfConjKernel, dipBlocks, threads, a, c, n);
 }
 void adda_kernel_convertComplexF32ToF64Kernel(unsigned int dipBlocks, unsigned int threads, const cuFloatComplex *src, AddaCudaKernelDoubleComplex *dst, size_t n)
 {
-    convertComplexF32ToF64Kernel<<<dipBlocks,threads>>>(src, dst, n);
+    ADDA_GPU_LAUNCH_1D(convertComplexF32ToF64Kernel, dipBlocks, threads, src, dst, n);
 }
 void adda_kernel_convertComplexPairF32ToF64Kernel(unsigned int dipBlocks, unsigned int threads, const cuFloatComplex *src_a, const cuFloatComplex *src_b, AddaCudaKernelDoubleComplex *dst_a, AddaCudaKernelDoubleComplex *dst_b, size_t n)
 {
-    convertComplexPairF32ToF64Kernel<<<dipBlocks,threads>>>(src_a, src_b, dst_a, dst_b, n);
+    ADDA_GPU_LAUNCH_1D(convertComplexPairF32ToF64Kernel, dipBlocks, threads, src_a, src_b, dst_a, dst_b, n);
 }
 void adda_kernel_farfield_partials(unsigned int groups,unsigned int angles,
                                    const AddaCudaKernelComplex *pvec,
@@ -796,10 +809,7 @@ void adda_kernel_farfield_partials(unsigned int groups,unsigned int angles,
                                    double kdX,double kdY,double kdZ,
                                    AddaCudaKernelComplex *partials)
 {
-    farfieldPartialsKernel<<<dim3(groups,angles),256>>>(pvec,position,ndip,directions_xyz,
-                                                         static_cast<AddaCudaReal>(kdX),
-                                                         static_cast<AddaCudaReal>(kdY),
-                                                         static_cast<AddaCudaReal>(kdZ),partials);
+    ADDA_GPU_LAUNCH_2D(farfieldPartialsKernel, groups, angles, 256, 1, pvec,position,ndip,directions_xyz, static_cast<AddaCudaReal>(kdX), static_cast<AddaCudaReal>(kdY), static_cast<AddaCudaReal>(kdZ),partials);
 }
 void adda_kernel_farfield_finish(unsigned int groups,unsigned int angles,
                                  const AddaCudaKernelComplex *partials,
@@ -809,14 +819,6 @@ void adda_kernel_farfield_finish(unsigned int groups,unsigned int angles,
                                  double wave_num,int igt_so,
                                  AddaCudaKernelComplex *out_xyz_complex)
 {
-    farfieldFinishKernel<<<angles,256>>>(partials,groups,directions_xyz,
-                                          static_cast<AddaCudaReal>(kdX),
-                                          static_cast<AddaCudaReal>(kdY),
-                                          static_cast<AddaCudaReal>(kdZ),
-                                          static_cast<AddaCudaReal>(originX),
-                                          static_cast<AddaCudaReal>(originY),
-                                          static_cast<AddaCudaReal>(originZ),
-                                          static_cast<AddaCudaReal>(wave_num),
-                                          igt_so,out_xyz_complex);
+    ADDA_GPU_LAUNCH_1D(farfieldFinishKernel, angles, 256, partials,groups,directions_xyz, static_cast<AddaCudaReal>(kdX), static_cast<AddaCudaReal>(kdY), static_cast<AddaCudaReal>(kdZ), static_cast<AddaCudaReal>(originX), static_cast<AddaCudaReal>(originY), static_cast<AddaCudaReal>(originZ), static_cast<AddaCudaReal>(wave_num), igt_so,out_xyz_complex);
 }
 }
