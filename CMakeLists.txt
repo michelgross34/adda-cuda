@@ -241,6 +241,10 @@ endif()
 
 function(configure_adda_target target precision)
     target_include_directories(${target} PRIVATE src)
+    get_target_property(_adda_opencl_target ${target} ADDA_OPENCL_TARGET)
+    if(WIN32)
+        target_compile_definitions(${target} PRIVATE WINDOWS)
+    endif()
     if(NOT ADDA_NO_GITHASH)
         target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
     endif()
@@ -249,7 +253,7 @@ function(configure_adda_target target precision)
         if(precision STREQUAL "single")
             target_link_libraries(${target} PRIVATE "${FFTW3F_LIBRARY}")
             target_compile_definitions(${target} PRIVATE ADDA_SINGLE)
-            if(FFTW3F_RUNTIME_DLL)
+            if(FFTW3F_RUNTIME_DLL AND NOT _adda_opencl_target)
                 add_custom_command(TARGET ${target} POST_BUILD
                     COMMAND ${CMAKE_COMMAND} -E copy_if_different
                         "${FFTW3F_RUNTIME_DLL}"
@@ -257,7 +261,7 @@ function(configure_adda_target target precision)
             endif()
         else()
             target_link_libraries(${target} PRIVATE "${FFTW3_LIBRARY}")
-            if(FFTW3_RUNTIME_DLL)
+            if(FFTW3_RUNTIME_DLL AND NOT _adda_opencl_target)
                 add_custom_command(TARGET ${target} POST_BUILD
                     COMMAND ${CMAKE_COMMAND} -E copy_if_different
                         "${FFTW3_RUNTIME_DLL}"
@@ -331,6 +335,7 @@ if(ADDA_OPENCL)
 
         add_executable(${target} ${ADDA_OPENCL_SOURCES} src/gpu_utils.c
             src/oclcore.c src/oclmatvec.c)
+        set_property(TARGET ${target} PROPERTY ADDA_OPENCL_TARGET TRUE)
         configure_adda_target(${target} ${precision})
         target_compile_definitions(${target} PRIVATE OPENCL ADDA_OCL_VKFFT)
         if(precision STREQUAL "single")
@@ -348,22 +353,6 @@ if(ADDA_OPENCL)
         target_include_directories(${target} SYSTEM PRIVATE "${ADDA_VKFFT_INCLUDE_DIR}")
         target_include_directories(${target} BEFORE PRIVATE "${_ADDA_OCL_INCLUDE_DIR}")
         target_link_libraries(${target} PRIVATE OpenCL::OpenCL clblast)
-        if(WIN32)
-            get_target_property(_ADDA_CLBLAST_TYPE clblast TYPE)
-            if(_ADDA_CLBLAST_TYPE STREQUAL "SHARED_LIBRARY")
-                add_custom_command(TARGET ${target} POST_BUILD
-                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                        "$<TARGET_FILE:clblast>" "$<TARGET_FILE_DIR:${target}>"
-                    VERBATIM)
-            endif()
-        endif()
-        get_target_property(_ADDA_OPENCL_LOADER_TYPE OpenCL TYPE)
-        if(WIN32 AND _ADDA_OPENCL_LOADER_TYPE STREQUAL "SHARED_LIBRARY")
-            add_custom_command(TARGET ${target} POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    "$<TARGET_FILE:OpenCL>" "$<TARGET_FILE_DIR:${target}>"
-                VERBATIM)
-        endif()
     endfunction()
 
     if(ADDA_OPENCL)
@@ -383,6 +372,45 @@ if(ADDA_OPENCL)
     endif()
     if(ADDA_OPENCL_LOW_MEM_SINGLE)
         add_opencl_target(adda_low_mem single low_mem)
+    endif()
+
+    if(WIN32)
+        add_custom_target(adda_opencl_runtime)
+        add_custom_command(TARGET adda_opencl_runtime POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/bin"
+            VERBATIM)
+        if(TARGET OpenCL)
+            add_dependencies(adda_opencl_runtime OpenCL)
+            add_custom_command(TARGET adda_opencl_runtime POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "$<TARGET_FILE:OpenCL>" "${CMAKE_BINARY_DIR}/bin"
+                VERBATIM)
+        endif()
+        if(TARGET clblast)
+            add_dependencies(adda_opencl_runtime clblast)
+            add_custom_command(TARGET adda_opencl_runtime POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "$<TARGET_FILE:clblast>" "${CMAKE_BINARY_DIR}/bin"
+                VERBATIM)
+        endif()
+        if(FFTW3_RUNTIME_DLL)
+            add_custom_command(TARGET adda_opencl_runtime POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${FFTW3_RUNTIME_DLL}" "${CMAKE_BINARY_DIR}/bin/libfftw3-3.dll"
+                VERBATIM)
+        endif()
+        if(FFTW3F_RUNTIME_DLL)
+            add_custom_command(TARGET adda_opencl_runtime POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${FFTW3F_RUNTIME_DLL}" "${CMAKE_BINARY_DIR}/bin/libfftw3f-3.dll"
+                VERBATIM)
+        endif()
+        foreach(_adda_ocl_target IN ITEMS adda_ocl adda_ocl_slice adda_low_mem_double
+                adda_ocl_single adda_single_slice adda_low_mem)
+            if(TARGET ${_adda_ocl_target})
+                add_dependencies(${_adda_ocl_target} adda_opencl_runtime)
+            endif()
+        endforeach()
     endif()
 endif()
 

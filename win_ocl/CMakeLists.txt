@@ -25,7 +25,9 @@ set(ADDA_CUDA_SINGLE OFF CACHE BOOL "Disable CUDA single-precision target" FORCE
 set(ADDA_CUDA_SINGLE_SLICE OFF CACHE BOOL "Disable CUDA single slice target" FORCE)
 set(ADDA_CUDA_LOW_MEM_SINGLE OFF CACHE BOOL "Disable CUDA single low-memory target" FORCE)
 set(ADDA_CUDA_SPLIT_BACKEND OFF CACHE BOOL "Do not build the CUDA split backend" FORCE)
-set(ADDA_NO_FORTRAN ON CACHE BOOL "Build without the optional Fortran routines" FORCE)
+# Keep the optional Fortran routines enabled so besselCS/bjndd_ are available.
+# Select the compiler through CMAKE_Fortran_COMPILER in CLion when it is not on PATH.
+set(ADDA_NO_FORTRAN OFF CACHE BOOL "Disable the optional Fortran routines" FORCE)
 
 add_subdirectory("${_ADDA_ROOT}" "adda-core")
 

@@ -4,6 +4,9 @@
 #include <stddef.h>
 
 #if defined(ADDA_GPU_USE_OPENCL) || defined(OPENCL)
+#ifndef CL_TARGET_OPENCL_VERSION
+#define CL_TARGET_OPENCL_VERSION 120
+#endif
 #include <CL/cl.h>
 typedef cl_int AddaGpuStatus;
 #define ADDA_GPU_SUCCESS CL_SUCCESS

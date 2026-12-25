@@ -299,3 +299,25 @@ qui retirait `besselCS` de `param.c`/`const.h` et le calcul `bjndd_` de
 `GenerateB.c`. La variante `low_mem` reste incompatible avec surface par le
 même contrat fonctionnel que CUDA et ne constitue pas un défaut du portage.
 
+## Correction du build CLion OpenCL — 26 décembre 2026
+
+Le point d'entrée `win_ocl\CMakeLists.txt` ne force plus `ADDA_NO_FORTRAN=ON`.
+Il conserve désormais le support Fortran activé par défaut ; CLion doit fournir
+`CMAKE_Fortran_COMPILER` lorsque `gfortran` n'est pas déjà dans le `PATH`.
+
+La copie post-build des DLL OpenCL, CLBlast et FFTW a été centralisée dans la
+cible `adda_opencl_runtime`. Les cibles OpenCL ne copient donc plus
+simultanément les mêmes DLL dans `bin`, ce qui supprimait la course observée
+pendant `Build All`. Les gardes de `CL_TARGET_OPENCL_VERSION` évitent aussi la
+redéfinition entre les en-têtes OpenCL.
+
+Validation depuis `win_ocl\CMakeLists.txt` avec Ninja et
+`F:\mingw64_11.2\bin\gfortran.exe` :
+
+- configuration CMake : **PASS** ;
+- compilation parallèle des six variantes OpenCL et des cibles associées :
+  **PASS** ;
+- présence de `OpenCL.dll`, `clblast.dll`, `libfftw3-3.dll` et
+  `libfftw3f-3.dll` dans `bin` : **PASS** ;
+- lancement de `adda_ocl.exe -h surf` : **PASS**.
+
