@@ -41,6 +41,7 @@ cl_context context;
 cl_command_queue command_queue;
 cl_kernel clarith1,clarith2,clarith3,clarith3_surface,clarith4,clarith5,clzero,clinprod,clnConj,cltransposeof,
 	cltransposeob,cltransposeofR;
+cl_kernel clscatter,clspectralMultiply,clgather;
 cl_mem bufXmatrix,bufmaterial,bufposition,bufcc_sqrt,bufargvec,bufresultvec,bufslices,bufslices_tr,bufDmatrix,
 	bufinproduct;
 
@@ -462,6 +463,12 @@ void oclinit(void)
 	CL_CH_ERR(err);
 	cltransposeob=clCreateKernel(program,"transposeo",&err);
 	CL_CH_ERR(err);
+	clscatter=clCreateKernel(program,"scatterKernel",&err);
+	CL_CH_ERR(err);
+	clspectralMultiply=clCreateKernel(program,"spectralMultiplyKernel",&err);
+	CL_CH_ERR(err);
+	clgather=clCreateKernel(program,"gatherKernel",&err);
+	CL_CH_ERR(err);
 	if (surface) { // kernels for surface
 		clarith3_surface=clCreateKernel(program,"arith3_surface",&err);
 		CL_CH_ERR(err);
@@ -544,6 +551,9 @@ void oclunload(void)
 	CL_CH_ERR(clReleaseKernel(clinprod));
 	CL_CH_ERR(clReleaseKernel(cltransposeof));
 	CL_CH_ERR(clReleaseKernel(cltransposeob));
+	CL_CH_ERR(clReleaseKernel(clscatter));
+	CL_CH_ERR(clReleaseKernel(clspectralMultiply));
+	CL_CH_ERR(clReleaseKernel(clgather));
 	if (surface) { // kernels for surface
 		CL_CH_ERR(clReleaseKernel(clarith3_surface));
 		CL_CH_ERR(clReleaseKernel(cltransposeofR));

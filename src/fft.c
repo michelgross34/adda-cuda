@@ -143,6 +143,7 @@ static bool weird_nprocs;      // whether weird number of processors is used
 // OpenCL FFT plans
 #	ifdef ADDA_OCL_VKFFT
 static AddaGpuFftPlan *clplanX,*clplanY,*clplanZ;
+static AddaGpuFftPlan *clplanSurfaceXY,*clplanSurfaceZ;
 #	elif defined(CLFFT)
 static clfftPlanHandle clplanX,clplanY,clplanZ;
 static size_t clfftBufSize=0;
@@ -505,6 +506,49 @@ void fftZ(const int isign)
 
 //======================================================================================================================
 
+#ifdef OPENCL
+#	ifdef ADDA_OCL_VKFFT
+void fftSurfaceForward(void)
+{
+#ifdef ADDA_OCL_FULL_GRID
+	const size_t bytes=3*gridX*gridYZ*sizeof(doublecomplex);
+	const size_t tile=16;
+	const size_t xy=gridX*gridY;
+	size_t width,height,global[3],local[3]={tile,tile,1};
+	CL_CH_ERR(clEnqueueCopyBuffer(command_queue,bufXmatrix,bufslicesR,0,0,bytes,0,NULL,NULL));
+	CL_CH_ERR(gpu_fft_plan_execute(clplanSurfaceXY,(void *)bufslicesR,0));
+
+	/* VkFFT batches are contiguous, whereas the Z lines after XY are strided
+	 * by the XY plane. Transpose the plane/Z axes before and after the Z FFT. */
+	width=xy;
+	height=gridZ;
+	global[0]=((width+tile-1)/tile)*tile;
+	global[1]=((height+tile-1)/tile)*tile;
+	global[2]=3;
+	CL_CH_ERR(clSetKernelArg(cltransposeofR,0,sizeof(cl_mem),&bufslicesR));
+	CL_CH_ERR(clSetKernelArg(cltransposeofR,1,sizeof(cl_mem),&bufslicesR_tr));
+	CL_CH_ERR(clSetKernelArg(cltransposeofR,2,sizeof(size_t),&width));
+	CL_CH_ERR(clSetKernelArg(cltransposeofR,3,sizeof(size_t),&height));
+	CL_CH_ERR(clSetKernelArg(cltransposeofR,4,17*16*sizeof(doublecomplex),NULL));
+	CL_CH_ERR(clEnqueueNDRangeKernel(command_queue,cltransposeofR,3,NULL,global,local,0,NULL,NULL));
+	CL_CH_ERR(gpu_fft_plan_execute(clplanSurfaceZ,(void *)bufslicesR_tr,1));
+
+	width=gridZ;
+	height=xy;
+	global[0]=((width+tile-1)/tile)*tile;
+	global[1]=((height+tile-1)/tile)*tile;
+	CL_CH_ERR(clSetKernelArg(cltransposeofR,0,sizeof(cl_mem),&bufslicesR_tr));
+	CL_CH_ERR(clSetKernelArg(cltransposeofR,1,sizeof(cl_mem),&bufslicesR));
+	CL_CH_ERR(clSetKernelArg(cltransposeofR,2,sizeof(size_t),&width));
+	CL_CH_ERR(clSetKernelArg(cltransposeofR,3,sizeof(size_t),&height));
+	CL_CH_ERR(clEnqueueNDRangeKernel(command_queue,cltransposeofR,3,NULL,global,local,0,NULL,NULL));
+#endif
+}
+#	endif
+#endif
+
+//======================================================================================================================
+
 static void fftX_Dm(void)
 // FFT(forward) D2matrix(x) for all y,z; used for Dmatrix calculation
 {
@@ -710,12 +754,26 @@ static void fftInitAfterD(void)
 #	ifdef ADDA_OCL_VKFFT
 	if (IFROOT) PRINTFB("Initializing VkFFT (OpenCL)\n");
 	{
-		AddaGpuFftConfig cfgX={1,{gridX,0,0},3*local_Nz*smallY,sizeof(doublecomplex)};
-		AddaGpuFftConfig cfgY={1,{gridY,0,0},3*gridZ*local_gridX,sizeof(doublecomplex)};
-		AddaGpuFftConfig cfgZ={1,{gridZ,0,0},3*gridY*local_gridX,sizeof(doublecomplex)};
+	#ifdef ADDA_OCL_FULL_GRID
+		AddaGpuFftConfig cfgX={3,{gridX,gridY,gridZ},3,sizeof(doublecomplex),0};
+		AddaGpuFftConfig cfgY={1,{gridY,0,0},3*gridZ*gridX,sizeof(doublecomplex),0};
+		AddaGpuFftConfig cfgZ={1,{gridZ,0,0},3*gridY*gridX,sizeof(doublecomplex),0};
+	#else
+		AddaGpuFftConfig cfgX={1,{gridX,0,0},3*local_Nz*smallY,sizeof(doublecomplex),0};
+		AddaGpuFftConfig cfgY={1,{gridY,0,0},3*gridZ*local_gridX,sizeof(doublecomplex),0};
+		AddaGpuFftConfig cfgZ={1,{gridZ,0,0},3*gridY*local_gridX,sizeof(doublecomplex),0};
+	#endif
 		CL_CH_ERR(gpu_fft_plan_create(&clplanX,&cfgX,(void *)bufXmatrix));
 		CL_CH_ERR(gpu_fft_plan_create(&clplanY,&cfgY,(void *)bufslices_tr));
 		CL_CH_ERR(gpu_fft_plan_create(&clplanZ,&cfgZ,(void *)bufslices));
+#ifdef ADDA_OCL_FULL_GRID
+		if (surface) {
+			AddaGpuFftConfig cfgSurfaceXY={2,{gridY,gridX,0},3*gridZ,sizeof(doublecomplex),0};
+			AddaGpuFftConfig cfgSurfaceZ={1,{gridZ,0,0},3*gridY*gridX,sizeof(doublecomplex),0};
+			CL_CH_ERR(gpu_fft_plan_create(&clplanSurfaceXY,&cfgSurfaceXY,(void *)bufslicesR));
+			CL_CH_ERR(gpu_fft_plan_create(&clplanSurfaceZ,&cfgSurfaceZ,(void *)bufslicesR));
+		}
+#endif
 	}
 #	else
 #	ifdef CLFFT_APPLE
@@ -1127,7 +1185,11 @@ void InitDmatrix(void)
 	 * number of kernel calls.
 	 */
 	// create all Buffers needed on Device in MatVec; When prognosis, the following code just counts required memory
+	#ifdef ADDA_OCL_FULL_GRID
+	CREATE_CL_BUFFER(bufXmatrix,CL_MEM_READ_WRITE,gridX*gridYZ*3*sizeof(doublecomplex),NULL);
+	#else
 	CREATE_CL_BUFFER(bufXmatrix,CL_MEM_READ_WRITE,local_Nsmall*3*sizeof(doublecomplex),NULL);
+	#endif
 #	ifdef OCL_BLAS
 	if (IterMethod==IT_BICG_CS) { // currently, used only in one iterative solver
 		// Most clBLAS functions require scratch buffer of size N (Dznrm2 requires 2N, but it is not currently used)
@@ -1171,7 +1233,14 @@ void InitDmatrix(void)
 	size_t maxLgrX = MIN(32,gridX); // sets empirical limit for size of block
 	const size_t maxSlices = DIV_CEILING(gridX,maxLgrX);
 	maxLgrX = DIV_CEILING(gridX,maxSlices);
-	#if defined(ADDA_OCL_LOW_MEM)
+	#if defined(ADDA_OCL_FULL_GRID)
+	if (1) {
+		local_gridX=gridX;
+		clxslices=1;
+		D("Using full OpenCL FFT grid (portable device kernels)");
+	}
+	else
+	#elif defined(ADDA_OCL_LOW_MEM)
 	if (1) { // low-memory OpenCL variant: one layer at a time
 		local_gridX=1;
 		clxslices=gridX;
@@ -1302,6 +1371,57 @@ void InitDmatrix(void)
 		CL_CH_ERR(clSetKernelArg(cltransposeob,2,sizeof(size_t),&gridY));
 		CL_CH_ERR(clSetKernelArg(cltransposeob,3,sizeof(size_t),&gridZ));
 		CL_CH_ERR(clSetKernelArg(cltransposeob,4,17*16*sizeof(doublecomplex),NULL));
+#ifdef ADDA_OCL_FULL_GRID
+		/* The full-grid path uses the portable kernels from gpu_device_core.h.
+		 * Their planar layout is also the layout consumed by the VkFFT plans
+		 * above, so no additional device-side staging buffers are required. */
+		{
+			const size_t gridN=gridX*gridYZ;
+			const int her=0;
+			const int reduced=(int)reduced_FFT;
+			const int transposed=0;
+			const int has_surface=surface ? 1 : 0;
+			cl_mem gridR=surface ? bufslicesR : bufXmatrix;
+			cl_mem matrixR=surface ? bufRmatrix : bufDmatrix;
+			CL_CH_ERR(clSetKernelArg(clscatter,0,sizeof(cl_mem),&bufargvec));
+			CL_CH_ERR(clSetKernelArg(clscatter,1,sizeof(cl_mem),&bufXmatrix));
+			CL_CH_ERR(clSetKernelArg(clscatter,2,sizeof(cl_mem),&bufmaterial));
+			CL_CH_ERR(clSetKernelArg(clscatter,3,sizeof(cl_mem),&bufposition));
+			CL_CH_ERR(clSetKernelArg(clscatter,4,sizeof(cl_mem),&bufcc_sqrt));
+			CL_CH_ERR(clSetKernelArg(clscatter,5,sizeof(size_t),&local_nvoid_Ndip));
+			CL_CH_ERR(clSetKernelArg(clscatter,6,sizeof(size_t),&gridX));
+			CL_CH_ERR(clSetKernelArg(clscatter,7,sizeof(size_t),&gridY));
+			CL_CH_ERR(clSetKernelArg(clscatter,8,sizeof(size_t),&gridN));
+			CL_CH_ERR(clSetKernelArg(clscatter,9,sizeof(int),&her));
+
+			CL_CH_ERR(clSetKernelArg(clspectralMultiply,0,sizeof(cl_mem),&bufXmatrix));
+			CL_CH_ERR(clSetKernelArg(clspectralMultiply,1,sizeof(cl_mem),&gridR));
+			CL_CH_ERR(clSetKernelArg(clspectralMultiply,2,sizeof(cl_mem),&bufDmatrix));
+			CL_CH_ERR(clSetKernelArg(clspectralMultiply,3,sizeof(cl_mem),&matrixR));
+			CL_CH_ERR(clSetKernelArg(clspectralMultiply,4,sizeof(size_t),&gridX));
+			CL_CH_ERR(clSetKernelArg(clspectralMultiply,5,sizeof(size_t),&gridY));
+			CL_CH_ERR(clSetKernelArg(clspectralMultiply,6,sizeof(size_t),&gridZ));
+			CL_CH_ERR(clSetKernelArg(clspectralMultiply,7,sizeof(size_t),&gridN));
+			CL_CH_ERR(clSetKernelArg(clspectralMultiply,8,sizeof(size_t),&DsizeY));
+			CL_CH_ERR(clSetKernelArg(clspectralMultiply,9,sizeof(size_t),&DsizeZ));
+			CL_CH_ERR(clSetKernelArg(clspectralMultiply,10,sizeof(size_t),&RsizeY));
+			CL_CH_ERR(clSetKernelArg(clspectralMultiply,11,sizeof(int),&reduced));
+			CL_CH_ERR(clSetKernelArg(clspectralMultiply,12,sizeof(int),&transposed));
+			CL_CH_ERR(clSetKernelArg(clspectralMultiply,13,sizeof(int),&has_surface));
+
+			CL_CH_ERR(clSetKernelArg(clgather,0,sizeof(cl_mem),&bufargvec));
+			CL_CH_ERR(clSetKernelArg(clgather,1,sizeof(cl_mem),&bufresultvec));
+			CL_CH_ERR(clSetKernelArg(clgather,2,sizeof(cl_mem),&bufXmatrix));
+			CL_CH_ERR(clSetKernelArg(clgather,3,sizeof(cl_mem),&bufmaterial));
+			CL_CH_ERR(clSetKernelArg(clgather,4,sizeof(cl_mem),&bufposition));
+			CL_CH_ERR(clSetKernelArg(clgather,5,sizeof(cl_mem),&bufcc_sqrt));
+			CL_CH_ERR(clSetKernelArg(clgather,6,sizeof(size_t),&local_nvoid_Ndip));
+			CL_CH_ERR(clSetKernelArg(clgather,7,sizeof(size_t),&gridX));
+			CL_CH_ERR(clSetKernelArg(clgather,8,sizeof(size_t),&gridY));
+			CL_CH_ERR(clSetKernelArg(clgather,9,sizeof(size_t),&gridN));
+			CL_CH_ERR(clSetKernelArg(clgather,10,sizeof(int),&her));
+		}
+#endif
 	}
 #endif
 	// memory estimation and exit for prognosis
@@ -1740,7 +1860,10 @@ void Free_FFT_Dmat(void)
 	CL_CH_ERR(gpu_fft_plan_destroy(clplanX));
 	CL_CH_ERR(gpu_fft_plan_destroy(clplanY));
 	CL_CH_ERR(gpu_fft_plan_destroy(clplanZ));
+	if (clplanSurfaceXY) CL_CH_ERR(gpu_fft_plan_destroy(clplanSurfaceXY));
+	if (clplanSurfaceZ) CL_CH_ERR(gpu_fft_plan_destroy(clplanSurfaceZ));
 	clplanX=clplanY=clplanZ=NULL;
+	clplanSurfaceXY=clplanSurfaceZ=NULL;
 #	endif
 #	ifdef OCL_BLAS
 	if (IterMethod==IT_BICG_CS) { // currently, used only in one iterative solver

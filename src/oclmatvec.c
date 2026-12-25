@@ -104,6 +104,53 @@ void MatVec (doublecomplex * restrict argvec,    // the argument vector
 	// FFT_matvec code
 	if (ipr) *inprod = 0.0;
 	const cl_char ndcomp=NDCOMP;
+#ifdef ADDA_OCL_FULL_GRID
+	{
+		const size_t gridN=gridX*gridYZ;
+		const size_t gridElements=3*gridN;
+		const size_t gws=gridN;
+		const int her_i=her ? 1 : 0;
+		const int reduced_i=reduced_FFT ? 1 : 0;
+		const int transposed_i=((!reduced_FFT) && her) ? 1 : 0;
+		CL_CH_ERR(clSetKernelArg(clscatter,0,sizeof(cl_mem),&bufargvec));
+		CL_CH_ERR(clSetKernelArg(clscatter,1,sizeof(cl_mem),&bufXmatrix));
+		CL_CH_ERR(clSetKernelArg(clscatter,9,sizeof(int),&her_i));
+		CL_CH_ERR(clSetKernelArg(clspectralMultiply,0,sizeof(cl_mem),&bufXmatrix));
+		{
+			cl_mem gridR = surface ? bufslicesR : bufXmatrix;
+			CL_CH_ERR(clSetKernelArg(clspectralMultiply,1,sizeof(cl_mem),&gridR));
+		}
+		CL_CH_ERR(clSetKernelArg(clspectralMultiply,11,sizeof(int),&reduced_i));
+		CL_CH_ERR(clSetKernelArg(clspectralMultiply,12,sizeof(int),&transposed_i));
+		CL_CH_ERR(clSetKernelArg(clgather,0,sizeof(cl_mem),&bufargvec));
+		CL_CH_ERR(clSetKernelArg(clgather,1,sizeof(cl_mem),&bufresultvec));
+		CL_CH_ERR(clSetKernelArg(clgather,10,sizeof(int),&her_i));
+		if (bufupload)
+			CL_CH_ERR(clEnqueueWriteBuffer(command_queue,bufargvec,CL_FALSE,0,
+				local_nRows*sizeof(doublecomplex),argvec,0,NULL,NULL));
+		CL_CH_ERR(clSetKernelArg(clzero,0,sizeof(cl_mem),&bufXmatrix));
+		CL_CH_ERR(clEnqueueNDRangeKernel(command_queue,clzero,1,NULL,&gridElements,NULL,0,NULL,NULL));
+		CL_CH_ERR(clEnqueueNDRangeKernel(command_queue,clscatter,1,NULL,&local_nvoid_Ndip,NULL,0,NULL,NULL));
+		if (surface) fftSurfaceForward();
+		fftX(FFT_FORWARD);
+		CL_CH_ERR(clEnqueueNDRangeKernel(command_queue,clspectralMultiply,1,NULL,&gws,NULL,0,NULL,NULL));
+		fftX(FFT_BACKWARD);
+		CL_CH_ERR(clEnqueueNDRangeKernel(command_queue,clgather,1,NULL,&local_nvoid_Ndip,NULL,0,NULL,NULL));
+		if (ipr) {
+			CL_CH_ERR(clEnqueueNDRangeKernel(command_queue,clinprod,1,NULL,&local_nvoid_Ndip,NULL,0,NULL,NULL));
+			CL_CH_ERR(clEnqueueReadBuffer(command_queue,bufinproduct,CL_TRUE,0,
+				local_nvoid_Ndip*sizeof(double),inprodhlp,0,NULL,NULL));
+			for (j=0;j<local_nvoid_Ndip;j++) *inprod+=inprodhlp[j];
+			MyInnerProduct(inprod,double_type,1,comm_timing);
+		}
+		if (bufupload)
+			CL_CH_ERR(clEnqueueReadBuffer(command_queue,bufresultvec,CL_TRUE,0,
+				local_nRows*sizeof(doublecomplex),resultvec,0,NULL,NULL));
+		(*timing) += GET_TIME() - tstart;
+		TotalMatVec++;
+		return;
+	}
+#endif
 	// little workaround for kernels that cannot take bool arguments
 	const cl_char transp=(cl_char)transposed;
 	const cl_char redfft=(cl_char)reduced_FFT;

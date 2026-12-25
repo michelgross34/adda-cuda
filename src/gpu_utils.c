@@ -203,7 +203,7 @@ AddaGpuStatus gpu_fft_backend_plan_create(AddaGpuFftPlan **out,
     for (i = 0; i < cfg->rank; ++i) vk_config.size[i] = cfg->dims[i];
     vk_config.numberBatches = cfg->batches;
     vk_config.doublePrecision = (cfg->element_bytes == 2 * sizeof(double));
-    vk_config.normalize = 0;
+    vk_config.normalize = cfg->normalize ? 1 : 0;
     vk_config.device = &plan->device;
     vk_config.context = &plan->context;
     vk_config.bufferSize = &plan->buffer_bytes;

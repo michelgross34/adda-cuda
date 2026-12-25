@@ -2341,7 +2341,8 @@ int matvecGpuCore(const cuDoubleComplex *d_arg, cuDoubleComplex *d_result, int h
     spectralMultiplyKernel<<<gridBlocks,threads>>>(g.d_grid,g.d_gridR,g.d_D,g.d_R,
                                                    g.cfg.gridX,g.cfg.gridY,g.cfg.gridZ,g.gridN,
                                                    g.cfg.DsizeY,g.cfg.DsizeZ,g.cfg.RsizeY,
-                                                   g.cfg.reduced_fft,transposed,g.cfg.surface);
+                                                   g.cfg.reduced_fft,transposed,g.cfg.surface,
+                                                   static_cast<AddaCudaReal>(1));
     if (failCuda(cudaGetLastError(),"spectralMultiplyKernel launch")) return -1;
 
     if (failCufft(cufftExecZ2Z(g.plan3d,

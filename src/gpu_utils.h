@@ -36,6 +36,7 @@ typedef struct {
     size_t dims[3];
     size_t batches;
     size_t element_bytes;
+    int normalize;
 } AddaGpuFftConfig;
 
 AddaGpuStatus gpu_fft_plan_create(AddaGpuFftPlan **plan,

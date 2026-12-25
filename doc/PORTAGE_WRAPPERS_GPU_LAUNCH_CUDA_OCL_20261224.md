@@ -180,3 +180,122 @@ respectivement le découpage borné et le découpage à une couche dans `fft.c`.
   avant comparaison numérique. Une comparaison dédiée contre les sorties
   Fortran officielles reste à exécuter.
 
+## Kernels portables OpenCL full-grid — 25 décembre 2026
+
+Le chemin OpenCL normal (`adda_ocl`) sélectionne les kernels portables de
+`src/gpu_device_core.h` (`scatterKernel`, `spectralMultiplyKernel`,
+`gatherKernel`) et conserve les kernels historiques `arith1`--`arith5` pour
+`adda_ocl_slice` et les variantes low-memory. Les handles OpenCL sont créés et
+libérés dans `oclcore.c`; le chemin full-grid utilise un plan VkFFT 3-D.
+La priorité d'inclusion CMake garantit que chaque cible utilise sa source de
+kernels générée.
+
+Compilation vérifiée :
+
+- `cmake --build build_ocl_vkfft --target adda_ocl` : **PASS**.
+- `cmake --build build_ocl_vkfft --target adda_ocl_slice` : **PASS**.
+- Smoke slice `-grid 8 ... -iter bcgs2` : **PASS**, `Qext=1.079032402`.
+
+Incident initial : le smoke full-grid compilait et lançait le GPU, mais
+divergeait après le premier produit MatVec (`RE_001` de l'ordre de `25` au
+lieu de `7e-3`). La cause et la correction sont documentées ci-dessous.
+
+## Correction FP32 des kernels communs — 25 décembre 2026
+
+Le blocage FP32 full-grid (`CL_OUT_OF_RESOURCES` à la lecture de
+`bufresultvec`) provenait de la source OpenCL générée : `gpu_device_core.h`
+était ajouté après `oclkernels.cl`, mais CMake ne définissait
+`ADDA_GPU_SINGLE` que pour les compilations C hôte (`ADDA_GPU_SINGLE_BACKEND`).
+Les kernels communs étaient donc compilés avec `double2` alors que les buffers
+FP32 contenaient des `float2`.
+
+La correction :
+
+- rend le test de précision de `gpu_device_core.h` compatible avec
+  `ADDA_GPU_SINGLE_BACKEND` ;
+- ajoute explicitement `#define ADDA_GPU_SINGLE 1` dans la source OpenCL
+  générée pour les cibles simples.
+
+Contrôles effectués :
+
+- reconstruction des six cibles OpenCL : **PASS** ;
+- smoke full-grid `adda_ocl_single`, `-grid 8 -shape sphere -m 1.5 0.1
+  -eps 4 -maxiter 20` : **PASS** ;
+- comparaison du smoke FP32 avec CUDA : convergence et résultats cohérents,
+  `Qext` OpenCL `1.440861988` contre CUDA `1.440861...`, avec écarts
+  d'arrondi FP32 attendus ;
+- le full-grid FP64 reste validé.
+
+La validation complète des six variantes contre les sorties Fortran originales
+reste à exécuter avant de déclarer le portage terminé.
+
+## Campagne complète et surface OpenCL — 25 décembre 2026
+
+La campagne `Full` sur les 43 cas a exécuté le binaire OpenCL courant avec les
+six variantes CUDA compilées avec le support Fortran. Les cas sans surface et
+sans faisceau Bessel ont été exécutés sur GPU et convergent ; les variantes
+slice/low-memory sont classées `SKIP` uniquement pour les options que le
+backend CUDA documente comme incompatibles.
+
+Le chemin full-grid OpenCL continue désormais à utiliser exclusivement les
+kernels portables de `gpu_device_core.h`, y compris lorsque `surface` est
+activé. Un plan VkFFT 2-D `XY` et un plan 1-D `Z` dédiés ont été ajoutés pour
+produire le buffer `gridR` requis par `spectralMultiplyKernel`; aucun retour
+au chemin `arith1`--`arith5` n'est effectué dans ce chemin.
+
+Résultats ciblés après cette modification :
+
+- compilation des six variantes OpenCL : **PASS** ;
+- smoke full-grid FP64 et FP32 : **PASS** ;
+- cas surface image et SOM : exécution sans erreur OpenCL, mais écart
+  numérique encore **FAIL** contre CUDA (`Cext` respectivement environ
+  `13.19` contre `31.39`, et `9.62` contre `11.61`) ;
+- cas `besselCS` : **BLOCKED**, le parseur OpenCL rejette explicitement
+  `besselCS` avant le calcul.
+
+La variante `slice` reste compatible avec le calcul surface : les cas image et
+SOM ont reproduit les sorties OpenCL officielles (`Cext` `31.39452564` et
+`11.61041346`). Seule la variante `low_mem` doit rester explicitement exclue
+de cette combinaison.
+
+## Correction du layout `gridR` full-grid — 25 décembre 2026
+
+Le diagnostic a montré que les kernels et wrappers communs n'étaient pas la
+cause de l'écart. CUDA prépare `gridR` avec cuFFT : après la FFT XY, la FFT Z
+est appliquée à des lignes stridées de pas `gridX*gridY`, avec une distance
+inter-composantes `gridN`. Le plan VkFFT OpenCL précédent traitait ces lignes
+comme des lots contigus, malgré une taille totale de buffer correcte.
+
+Le chemin OpenCL conserve les kernels de `gpu_device_core.h` et aligne
+désormais la préparation sur CUDA : `gridR` est copié avant la FFT 3-D, la
+FFT XY est exécutée, puis les axes plan/Z sont transposés temporairement pour
+utiliser un plan VkFFT Z contigu, avant transposition inverse. L'ordre de
+calcul et le layout consommé par `spectralMultiplyKernel` sont ainsi
+identiques à `executeMixedSurfaceForward()` CUDA.
+
+Validation ciblée après correction :
+
+- surface image full-grid FP64 : **PASS**, `Cext = 31.39452564` ;
+- surface SOM full-grid FP64 : **PASS**, `Cext = 11.61041346` ;
+- surface image full-grid FP32 : **PASS**, `Cext = 31.3945224` ;
+- surface SOM full-grid FP32 : **PASS**, `Cext = 11.61041219` ;
+- valeurs X/Y identiques dans chaque cas ;
+- compilation des six variantes OpenCL : **PASS**.
+
+Le build Fortran-enabled `win_ocl\build-gfortran` a ensuite été configuré avec
+`ADDA_NO_FORTRAN=OFF` et `gfortran 11.2`. Les six variantes OpenCL ont été
+recompilées avec `bjndd_`.
+
+Validation `full_besselCS_sphere8` avec
+`-beam besselCS 0 15 -store_beam` :
+
+- OpenCL FP64 : **PASS**, `Cext = 11.92193498` ;
+- OpenCL FP32 : **PASS**, `Cext = 11.92193301` ;
+- le parsing accepte désormais `besselCS` et le calcul converge ;
+- les valeurs correspondent à la référence officielle (`Cext ≈ 11.9219`).
+
+Le blocage précédent était donc uniquement dû au cache `ADDA_NO_FORTRAN=ON`,
+qui retirait `besselCS` de `param.c`/`const.h` et le calcul `bjndd_` de
+`GenerateB.c`. La variante `low_mem` reste incompatible avec surface par le
+même contrat fonctionnel que CUDA et ne constitue pas un défaut du portage.
+

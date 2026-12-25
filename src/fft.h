@@ -34,6 +34,7 @@
 void fftX(int isign);
 void fftY(int isign);
 void fftZ(int isign);
+void fftSurfaceForward(void);
 void TransposeYZ(int direction);
 void InitDmatrix(void);
 void Free_FFT_Dmat(void);

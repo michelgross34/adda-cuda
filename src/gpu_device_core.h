@@ -1,6 +1,6 @@
 /* Common device source for ADDA's CUDA and OpenCL backends. */
 #ifdef ADDA_GPU_OPENCL
-# ifdef ADDA_GPU_SINGLE
+# if defined(ADDA_GPU_SINGLE) || defined(ADDA_GPU_SINGLE_BACKEND)
 typedef float2 cuDoubleComplex;
 typedef float AddaCudaReal;
 # else
@@ -203,7 +203,9 @@ ADDA_GPU_KERNEL void spectralMultiplyKernel(ADDA_GPU_GLOBAL cuDoubleComplex *gri
     }
 
 #pragma unroll
-    for (int c=0; c<3; ++c) grid[((size_t)(c))*gridN + index]=yv[c];
+    for (int c=0; c<3; ++c) {
+        grid[((size_t)(c))*gridN + index]=yv[c];
+    }
 }
 
 ADDA_GPU_KERNEL void gatherKernel(ADDA_GPU_GLOBAL const cuDoubleComplex *arg,
